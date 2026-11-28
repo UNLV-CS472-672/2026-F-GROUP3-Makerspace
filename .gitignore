@@ -22,3 +22,5 @@ node_modules
 satellite/esp8266/esp8266_satellite/secrets.h
 
 /data/imports/
+
+.DS_Store
