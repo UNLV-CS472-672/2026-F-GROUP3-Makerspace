@@ -1,22 +1,22 @@
-
 import fs from "node:fs";
+
+import { PrismaClient } from "@prisma/client";
 import { parse } from "csv-parse/sync";
 import "dotenv/config";
-import { PrismaClient } from "@prisma/client";
 
 const prisma = new PrismaClient();
 
 const csvPath = "data/imports/students.csv";
 const shouldImport = process.argv.includes("--import");
 
-type StudentCSV = {
+interface StudentCSV {
   "First Name": string;
   "Last Name": string;
   "NSHE #": string;
   "Rebel Mail": string;
 };
 
-type Student = {
+interface Student {
   name: string;
   nsheId: string;
   email: string | null;
