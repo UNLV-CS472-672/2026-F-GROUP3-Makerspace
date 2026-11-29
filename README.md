@@ -4,6 +4,10 @@ Makerspace Access Control
 
 # Deployment
 
+For an isolated Windows prototype with synthetic data, see the
+[local Windows demo deployment guide](docs/windows-demo-deployment.md).
+This is not a production deployment procedure.
+
 Docker startup applies migrations, runs the compiled Prisma seed, then starts
 the app. Rebuild and deploy the image to pick up seed changes; no Docker access
 or database tunnel is needed after deployment. Migration or seed failures stop
