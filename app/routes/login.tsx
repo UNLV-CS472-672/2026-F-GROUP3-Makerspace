@@ -10,6 +10,7 @@ import { useEffect, useRef } from "react";
 import { verifyLogin } from "~/models/user.server";
 import { createUserSession, getUserId } from "~/session.server";
 import { safeRedirect, validateEmail } from "~/utils";
+import { prisma } from "~/db.server";
 
 export const loader = async ({ request }: LoaderFunctionArgs) => {
   const userId = await getUserId(request);
@@ -46,6 +47,13 @@ export const action = async ({ request }: ActionFunctionArgs) => {
   }
 
   const user = await verifyLogin(email, password);
+  await prisma.adminLog.create({
+  data: {
+    email,
+    success: user !== null,
+    userId: user?.id,
+  },
+  });
 
   if (!user) {
     return json(

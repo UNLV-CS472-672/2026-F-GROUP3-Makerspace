@@ -23,6 +23,7 @@ model User {
   awardedCertifications StudentCertification[]
   restrictionsCreated StudentRestriction[] @relation("RestrictionCreatedBy")
   restrictionsRevoked StudentRestriction[] @relation("RestrictionRevokedBy")
+  loginLogs AdminLog[]
 }
 
 model Password {
@@ -177,4 +178,15 @@ model AccessLog {
 
   @@index([studentId, scannedAt])
   @@index([scannedAt])
+}
+model AdminLog {
+  id       String   @id @default(cuid())
+  email    String
+  success  Boolean
+  loggedAt DateTime @default(now())
+
+  user   User?   @relation(fields: [userId], references: [id], onDelete: SetNull)
+  userId String?
+
+  @@index([loggedAt])
 }
