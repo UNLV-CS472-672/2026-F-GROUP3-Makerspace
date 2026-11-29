@@ -7,6 +7,8 @@ const { getUser } = vi.hoisted(() => ({
 
 vi.mock("~/session.server", () => ({ getUser }));
 
+import { prisma } from "~/db.server";
+
 import { loader } from "./admin";
 
 interface MockUser {
@@ -29,6 +31,7 @@ const makeUser = (overrides: Partial<MockUser> = {}): MockUser => ({
 describe("admin loader", () => {
   beforeEach(() => {
     vi.resetAllMocks();
+    vi.spyOn(prisma.student, "findMany").mockResolvedValue([]);
   });
 
   it("redirects unauthenticated users to login", async () => {
