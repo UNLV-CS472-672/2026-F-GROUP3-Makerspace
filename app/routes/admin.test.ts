@@ -7,9 +7,9 @@ const { getUser } = vi.hoisted(() => ({
 
 vi.mock("~/session.server", () => ({ getUser }));
 
-import { loader } from "./admin";
-
 import { prisma } from "~/db.server";
+
+import { loader } from "./admin";
 
 interface MockUser {
   id: string;
