@@ -5,6 +5,8 @@ import * as sessionModule from "~/session.server";
 
 import { loader } from "./admin";
 
+import { prisma } from "~/db.server";
+
 interface MockUser {
   id: string;
   email: string;
@@ -25,6 +27,7 @@ const makeUser = (overrides: Partial<MockUser> = {}): MockUser => ({
 describe("admin loader", () => {
   beforeEach(() => {
     vi.restoreAllMocks();
+    vi.spyOn(prisma.student, "findMany").mockResolvedValue([]);
   });
 
   it("redirects unauthenticated users to login", async () => {
