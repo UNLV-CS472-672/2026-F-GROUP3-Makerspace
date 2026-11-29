@@ -24,6 +24,15 @@ export async function action(args: ActionFunctionArgs) {
     },
   });
 
+  await prisma.accessLog.create({
+    data: {
+      scannedValue: rebelCardId,
+      success: student !== null,
+      studentId: student?.id,
+      studentName: student?.name ?? "N/A",
+    },
+  });
+
   if (!student) {
     return {
       error:

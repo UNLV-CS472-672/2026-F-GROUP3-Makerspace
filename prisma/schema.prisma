@@ -173,6 +173,7 @@ model AccessLog {
 
   student   Student? @relation(fields: [studentId], references: [id], onDelete: SetNull, onUpdate: Cascade)
   studentId String?
+  studentName String?
 
   @@index([studentId, scannedAt])
   @@index([scannedAt])
