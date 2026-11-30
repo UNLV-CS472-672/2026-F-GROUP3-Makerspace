@@ -266,14 +266,14 @@ export default function StudentImport() {
               {student.restrictions.map((reason, index) => <p key={index} className="rounded bg-red-950 p-2">Restriction: {reason}</p>)}
               <Form method="post" className="space-y-3">
                 <input type="hidden" name="nsheId" value={student.nsheId} />
-                <label className="block">Staff notes<textarea className={input} name="note" rows={4} maxLength={MAX_NOTE_LENGTH} defaultValue={student.note} /></label>
+                <label className="block">Staff notes<textarea className={input} name="note" rows={4} maxLength={1000} defaultValue={student.note} /></label>
                 <label className="block"><input type="checkbox" name="requiresReview" defaultChecked={student.requiresReview} /> Hold machine eligibility until staff review is complete</label>
                 <p className="text-xs text-gray-400">Notes are private to authorized administrators. A note alone does not block access.</p>
                 <button className={button} name="intent" value="note" disabled={busy}>Save notes</button>
               </Form>
               <Form method="post" className="space-y-3 border-t border-gray-700 pt-4">
                 <input type="hidden" name="nsheId" value={student.nsheId} />
-                {student.restrictions.length ? null : <label className="block">Restriction reason<textarea className={input} name="reason" rows={3} maxLength={MAX_NOTE_LENGTH} required /></label>}
+                {student.restrictions.length ? null : <label className="block">Restriction reason<textarea className={input} name="reason" rows={3} maxLength={1000} required /></label>}
                 <label className="block"><input type="checkbox" name="confirm" required /> Confirm this change for the displayed student</label>
                 <button className={button} name="intent" value={student.restrictions.length ? "lift" : "restrict"} disabled={busy}>
                   {student.restrictions.length ? "Lift all active restrictions" : "Restrict student"}
