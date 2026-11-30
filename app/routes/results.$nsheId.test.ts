@@ -63,6 +63,28 @@ describe("results loader", () => {
     });
   });
 
+  it("withholds all machine eligibility for an active restriction", async () => {
+    db.student.findUnique.mockResolvedValue({
+      name: "Test Student", certifications: [laserSafety],
+      restrictions: [{ id: "restriction-1" }], staffNote: null,
+    });
+    expect(await run("2001234567")).toEqual({
+      error: "Access is restricted or requires staff review. Please see Makerspace staff.",
+    });
+    expect(db.machine.findMany).not.toHaveBeenCalled();
+  });
+
+  it("withholds eligibility for a staff review hold without exposing notes", async () => {
+    db.student.findUnique.mockResolvedValue({
+      name: "Test Student", certifications: [laserSafety],
+      restrictions: [], staffNote: { requiresReview: true },
+    });
+    expect(await run("2001234567")).toEqual({
+      error: "Access is restricted or requires staff review. Please see Makerspace staff.",
+    });
+    expect(db.machine.findMany).not.toHaveBeenCalled();
+  });
+
   it("reports an unknown NSHE ID", async () => {
     db.student.findUnique.mockResolvedValue(null);
 
