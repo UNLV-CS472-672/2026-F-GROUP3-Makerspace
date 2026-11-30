@@ -31,6 +31,15 @@ export async function action(args: ActionFunctionArgs) {
       where: { nsheId: scanned },
     }));
 
+  await prisma.accessLog.create({
+    data: {
+      scannedValue: scanned,
+      success: student !== null,
+      studentId: student?.id,
+      studentName: student?.name ?? "N/A",
+    },
+  });
+
   if (!student) {
     return {
       error:
