@@ -42,6 +42,17 @@ declare global {
       cleanupUser: typeof cleanupUser;
 
       /**
+       * Approves an email for sign-up, as a super admin would. /join refuses
+       * emails that have not been approved.
+       *
+       * @returns {typeof approveSignup}
+       * @memberof Chainable
+       * @example
+       *    cy.approveSignup('whatever@example.com')
+       */
+      approveSignup: typeof approveSignup;
+
+      /**
        * Extends the standard visit command to wait for the page to load
        *
        * @returns {typeof visitAndCheck}
@@ -138,6 +149,10 @@ function cleanupUser({ email }: { email?: string } = {}) {
   });
 }
 
+function approveSignup(email: string) {
+  cy.exec(`npx tsx ./cypress/support/approve-signup.ts "${email}"`);
+}
+
 function deleteUserByEmail(email: string) {
   cy.exec(`npx tsx ./cypress/support/delete-user.ts "${email}"`);
   cy.clearCookie("__session");
@@ -156,5 +171,6 @@ export const registerCommands = () => {
   Cypress.Commands.add("login", login);
   Cypress.Commands.add("loginAsAdmin", loginAsAdmin);
   Cypress.Commands.add("cleanupUser", cleanupUser);
+  Cypress.Commands.add("approveSignup", approveSignup);
   Cypress.Commands.add("visitAndCheck", visitAndCheck);
 };

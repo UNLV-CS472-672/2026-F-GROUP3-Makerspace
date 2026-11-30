@@ -7,12 +7,17 @@ const prisma = new PrismaClient();
 // preserve passwords, student edits, awards, and machine requirements.
 async function seed(prisma: Prisma.TransactionClient) {
   // ── Admin account ────────────────────────────────────────────
+  // Demo/dev account, a super admin so every admin feature can be shown. It
+  // has a publicly known password, so change or remove it on a real deployment.
+  // The role is also applied to an existing account (the password is not), so
+  // databases seeded before this account was a super admin are upgraded.
   const adminEmail = "admin@unlv.nevada.edu";
   const admin = await prisma.user.upsert({
     where: { email: adminEmail },
-    update: {},
+    update: { roles: "super admin" },
     create: {
       email: adminEmail,
+      roles: "super admin",
       password: { create: { hash: await bcrypt.hash("makerspace-admin", 10) } },
     },
   });

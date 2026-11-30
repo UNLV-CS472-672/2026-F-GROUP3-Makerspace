@@ -6,6 +6,7 @@ const db = vi.hoisted(() => ({
   student: { findUnique: vi.fn() },
   machine: { findMany: vi.fn() },
   certification: { findMany: vi.fn() },
+  machineCheckout: { findMany: vi.fn() },
 }));
 vi.mock("~/db.server", () => ({ prisma: db }));
 
@@ -24,11 +25,16 @@ describe("results loader", () => {
     db.student.findUnique.mockReset();
     db.machine.findMany.mockReset();
     db.certification.findMany.mockReset();
+    db.machineCheckout.findMany.mockReset();
+
     db.certification.findMany.mockResolvedValue([]);
+    db.machineCheckout.findMany.mockResolvedValue([]);
+
     db.student.findUnique.mockResolvedValue({
       name: "Maria Sanchez",
       certifications: [laserSafety],
     });
+
     db.machine.findMany.mockResolvedValue([]);
   });
 

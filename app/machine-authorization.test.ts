@@ -2,17 +2,20 @@ import type { LoaderFunctionArgs } from "@remix-run/node";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 // Mock Prisma queries so tests never connect to the real database.
-const { findStudent, findMachines, findCertifications } = vi.hoisted(() => ({
-  findStudent: vi.fn(),
-  findMachines: vi.fn(),
-  findCertifications: vi.fn(),
-}));
+const { findStudent, findMachines, findCertifications, findCheckouts } =
+  vi.hoisted(() => ({
+    findStudent: vi.fn(),
+    findMachines: vi.fn(),
+    findCertifications: vi.fn(),
+    findCheckouts: vi.fn().mockResolvedValue([]),
+  }));
 
 vi.mock("~/db.server", () => ({
   prisma: {
     student: { findUnique: findStudent },
     machine: { findMany: findMachines },
     certification: { findMany: findCertifications },
+    machineCheckout: { findMany: findCheckouts },
   },
 }));
 

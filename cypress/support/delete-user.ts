@@ -22,6 +22,11 @@ async function deleteUser(email: string) {
   }
 
   try {
+    // Also drop any unused sign-up approval, so a test that failed before
+    // signing up does not leave one behind.
+    await prisma.allowedSignup.deleteMany({
+      where: { email: email.toLowerCase() },
+    });
     await prisma.user.delete({ where: { email } });
   } catch (error) {
     if (

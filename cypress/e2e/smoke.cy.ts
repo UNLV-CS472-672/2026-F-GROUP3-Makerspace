@@ -10,6 +10,10 @@ const DEMO_STUDENT = {
   machine: "Epilog Fusion Pro 48",
 };
 
+// Sign-up requires 10+ characters with a letter and a number. A random faker
+// password can occasionally lack a digit, so always add one of each.
+const strongPassword = () => `${faker.internet.password()}aA1`;
+
 describe("smoke tests", () => {
   describe("RebelCard check-in", () => {
     it("renders the scan page", () => {
@@ -55,12 +59,30 @@ describe("smoke tests", () => {
       cy.cleanupUser();
     });
 
+    it("should refuse an email that has not been approved", () => {
+      const email = `${faker.internet.userName()}@example.com`.toLowerCase();
+      cy.then(() => ({ email })).as("user");
+
+      cy.visitAndCheck("/join");
+
+      cy.findByRole("textbox", { name: /email/i }).type(email);
+      cy.findByLabelText(/password/i).type(strongPassword());
+      cy.findByRole("button", { name: /create account/i }).click();
+
+      cy.findByText(/has not been approved/i);
+      cy.location("pathname").should("eq", "/join");
+    });
+
     it("should allow you to register", () => {
       const loginForm = {
-        email: `${faker.internet.userName()}@example.com`,
-        password: faker.internet.password(),
+        // Accounts are stored lowercase, so the cleanup must use lowercase too.
+        email: `${faker.internet.userName()}@example.com`.toLowerCase(),
+        password: strongPassword(),
       };
       cy.then(() => ({ email: loginForm.email })).as("user");
+
+      // Sign-up is invite-only: a super admin must approve the email first.
+      cy.approveSignup(loginForm.email);
 
       cy.visitAndCheck("/join");
 

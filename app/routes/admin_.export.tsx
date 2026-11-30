@@ -1,5 +1,5 @@
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "@remix-run/node";
-import { json } from "@remix-run/node";
+import { json, redirect } from "@remix-run/node";
 import { Form, useActionData, useLoaderData } from "@remix-run/react";
 
 import {
@@ -19,6 +19,11 @@ async function requireExportUser(request: Request) {
     .map((role) => role.trim().toLowerCase());
   if (!user || !roles.some((role) => EXPORT_ROLES.includes(role))) {
     throw new Response("Forbidden", { status: 403 });
+  }
+  // A super admin reset this password for them, so it is not private. Nothing
+  // here works until they choose their own.
+  if (user.mustChangePassword) {
+    throw redirect("/change-password?redirectTo=%2Fadmin%2Fexport");
   }
   return user;
 }
