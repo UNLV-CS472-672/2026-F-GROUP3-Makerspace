@@ -223,3 +223,9 @@ model MachineUsageLog {
   @@index([machineId, startedAt])
   @@index([startedAt])
 }
+
+model RetentionPolicy {
+  id            String   @id
+  retentionDays Int      @default(30)
+  updatedAt     DateTime @updatedAt
+}

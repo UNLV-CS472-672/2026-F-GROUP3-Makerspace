@@ -6,6 +6,8 @@ import express from "express";
 import morgan from "morgan";
 import sourceMapSupport from "source-map-support";
 
+import { purgeOldLogs } from "./app/models/retention.server";
+
 sourceMapSupport.install();
 installGlobals();
 
@@ -94,6 +96,12 @@ async function run() {
   metricsApp.listen(metricsPort, () => {
     console.log(`✅ metrics ready: http://localhost:${metricsPort}/metrics`);
   });
+
+  // Purge expired logs at startup, then once a day.
+  const runPurge = () =>
+    purgeOldLogs().catch((error) => console.error("log purge failed", error));
+  runPurge();
+  setInterval(runPurge, 24 * 60 * 60 * 1000);
 }
 
 run();
