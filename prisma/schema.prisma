@@ -32,6 +32,17 @@ model Password {
   userId String @unique
 }
 
+/// An email a super admin has approved for sign-up. /join only creates an
+/// account for an email on this list, then deletes the row (one use). It is
+/// deliberately not linked to User: the person has no account yet, and
+/// `invitedByEmail` is plain text so the record survives that user's deletion.
+model AllowedSignup {
+  id             String   @id @default(cuid())
+  email          String   @unique
+  invitedByEmail String
+  createdAt      DateTime @default(now())
+}
+
 // ─────────────────────────────────────────────────────────────
 // Students & RebelCards
 // ─────────────────────────────────────────────────────────────

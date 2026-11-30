@@ -1,0 +1,71 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+// The database is mocked; the transaction callback runs against the same mock.
+const db = vi.hoisted(() => ({
+  allowedSignup: { deleteMany: vi.fn() },
+  user: { create: vi.fn() },
+  $transaction: vi.fn(),
+}));
+vi.mock("~/db.server", () => ({ prisma: db }));
+
+import { createUserFromInvite } from "./user.server";
+
+describe("createUserFromInvite", () => {
+  beforeEach(() => {
+    db.allowedSignup.deleteMany.mockReset();
+    db.user.create.mockReset();
+    db.$transaction.mockReset();
+    db.$transaction.mockImplementation((run: (tx: typeof db) => unknown) =>
+      run(db),
+    );
+    db.allowedSignup.deleteMany.mockResolvedValue({ count: 1 });
+    db.user.create.mockResolvedValue({ id: "user-1", email: "a@b.com" });
+  });
+
+  it("uses up the invite and creates the account", async () => {
+    const result = await createUserFromInvite("a@b.com", "longenough1");
+
+    expect(result).toMatchObject({
+      status: "created",
+      user: { id: "user-1" },
+    });
+    expect(db.allowedSignup.deleteMany).toHaveBeenCalledWith({
+      where: { email: "a@b.com" },
+    });
+    // Roles are left to the database default ("staff"); sign-up never picks one.
+    expect(db.user.create.mock.calls[0][0].data).not.toHaveProperty("roles");
+  });
+
+  it("stores a hash, never the password itself", async () => {
+    await createUserFromInvite("a@b.com", "longenough1");
+
+    const { hash } = db.user.create.mock.calls[0][0].data.password.create;
+    expect(hash).not.toBe("longenough1");
+    expect(hash).toMatch(/^\$2[aby]\$/);
+  });
+
+  it("creates nothing when the email was not approved", async () => {
+    db.allowedSignup.deleteMany.mockResolvedValue({ count: 0 });
+
+    expect(await createUserFromInvite("a@b.com", "longenough1")).toEqual({
+      status: "not-invited",
+    });
+    expect(db.user.create).not.toHaveBeenCalled();
+  });
+
+  it("reports an email that already has an account", async () => {
+    db.user.create.mockRejectedValue({ code: "P2002" });
+
+    expect(await createUserFromInvite("a@b.com", "longenough1")).toEqual({
+      status: "exists",
+    });
+  });
+
+  it("rethrows unexpected database errors", async () => {
+    db.user.create.mockRejectedValue(new Error("db down"));
+
+    await expect(
+      createUserFromInvite("a@b.com", "longenough1"),
+    ).rejects.toThrow("db down");
+  });
+});

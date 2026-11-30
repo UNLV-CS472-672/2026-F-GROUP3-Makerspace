@@ -28,6 +28,35 @@ export async function createUser(email: User["email"], password: string) {
   });
 }
 
+// Sign-up is invite-only: an account is created only if a super admin has put
+// this email on the allow-list, and the invite is consumed in the same
+// transaction. If creating the account fails, the delete rolls back too, so an
+// invite is never lost and can never be used twice.
+export async function createUserFromInvite(
+  email: User["email"],
+  password: string,
+) {
+  const hashedPassword = await bcrypt.hash(password, 10);
+
+  try {
+    return await prisma.$transaction(async (tx) => {
+      const consumed = await tx.allowedSignup.deleteMany({ where: { email } });
+      if (consumed.count === 0) return { status: "not-invited" as const };
+
+      const user = await tx.user.create({
+        data: { email, password: { create: { hash: hashedPassword } } },
+      });
+      return { status: "created" as const, user };
+    });
+  } catch (error) {
+    // P2002 = unique violation: an account with this email already exists.
+    if ((error as { code?: unknown }).code === "P2002") {
+      return { status: "exists" as const };
+    }
+    throw error;
+  }
+}
+
 export async function deleteUserByEmail(email: User["email"]) {
   return prisma.user.delete({ where: { email } });
 }

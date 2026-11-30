@@ -31,9 +31,12 @@ const CARD_ID_MESSAGE = "RebelCard ID must be digits only";
 const MAX_NAME_LENGTH = 100;
 const MAX_DESCRIPTION_LENGTH = 500;
 
-type Tab = "users" | "machines" | "certs";
+type Tab = "users" | "machines" | "certs" | "accounts";
 
 type Intent =
+  | "invite-signup"
+  | "remove-invite"
+  | "set-role"
   | "add-student"
   | "link-card"
   | "add-machine"
@@ -53,6 +56,22 @@ type Text = (key: string) => string;
 // certification awards and machine requirements), so it needs an admin.
 const STAFF_ROLES = ["staff", "admin", "super admin"];
 const ADMIN_ROLES = ["admin", "super admin"];
+// Managing who may sign up and what role they hold is reserved for super
+// admins. These are the only roles a super admin can hand out.
+const SUPER_ADMIN_ROLES = ["super admin"];
+const ASSIGNABLE_ROLES = ["staff", "admin", "super admin"];
+const ACCOUNT_INTENTS: string[] = [
+  "invite-signup",
+  "remove-invite",
+  "set-role",
+];
+
+// A user's roles are stored as one comma-separated string.
+const parseRoles = (value: string | null | undefined) =>
+  (value ?? "")
+    .split(",")
+    .map((role) => role.trim().toLowerCase())
+    .filter(Boolean);
 
 async function requireRole(request: Request, allowed: string[]) {
   const user = await getUser(request);
@@ -64,10 +83,7 @@ async function requireRole(request: Request, allowed: string[]) {
     );
   }
 
-  const roles = (user.roles ?? "")
-    .split(",")
-    .map((role) => role.trim().toLowerCase())
-    .filter(Boolean);
+  const roles = parseRoles(user.roles);
 
   if (!roles.some((role) => allowed.includes(role))) {
     throw new Response("Forbidden", { status: 403 });
@@ -78,6 +94,8 @@ async function requireRole(request: Request, allowed: string[]) {
 
 const requireStaff = (request: Request) => requireRole(request, STAFF_ROLES);
 const requireAdmin = (request: Request) => requireRole(request, ADMIN_ROLES);
+const requireSuperAdmin = (request: Request) =>
+  requireRole(request, SUPER_ADMIN_ROLES);
 
 export async function loader({ request }: LoaderFunctionArgs) {
   // Protect the admin route:
@@ -129,9 +147,45 @@ export async function loader({ request }: LoaderFunctionArgs) {
     }),
   ]);
 
+  // Account management data is only sent to super admins; the action
+  // enforces the same rule for the forms.
+  const canManageAccounts = roles.some((role) =>
+    SUPER_ADMIN_ROLES.includes(role),
+  );
+  const [accounts, invites] = canManageAccounts
+    ? await Promise.all([
+        prisma.user.findMany({
+          orderBy: { email: "asc" },
+          select: { id: true, email: true, roles: true, createdAt: true },
+        }),
+        prisma.allowedSignup.findMany({
+          orderBy: { createdAt: "desc" },
+          select: {
+            id: true,
+            email: true,
+            invitedByEmail: true,
+            createdAt: true,
+          },
+        }),
+      ])
+    : [[], []];
+
   // At this stage the user is authenticated and authorized.
   return {
     success: true,
+    canManageAccounts,
+    accounts: accounts.map((a) => ({
+      id: a.id,
+      email: a.email,
+      roles: a.roles,
+      created: a.createdAt.toISOString().slice(0, 10),
+    })),
+    invites: invites.map((i) => ({
+      id: i.id,
+      email: i.email,
+      invitedBy: i.invitedByEmail,
+      created: i.createdAt.toISOString().slice(0, 10),
+    })),
     user: {
       id: user.id,
       email: user.email,
@@ -145,7 +199,8 @@ export async function loader({ request }: LoaderFunctionArgs) {
       nshe: s.nsheId,
       // Students may have no card on file (their card scans the NSHE ID).
       rebel: s.rebelCardId ?? "",
-      email: s.email,
+      // Imported students may have no email, like they may have no card.
+      email: s.email ?? "",
       certs: s.certifications.length,
       // The certifications this student holds (for the edit panel).
       held: s.certifications.map((c) => ({
@@ -272,7 +327,8 @@ async function addStudent(text: Text) {
   if (rebelCardId && !CARD_ID_PATTERN.test(rebelCardId)) {
     errors.rebelCardId = CARD_ID_MESSAGE;
   }
-  if (!validateEmail(email)) errors.studentEmail = "Email is invalid";
+  // The email is optional: only check the format when one was typed.
+  if (email && !validateEmail(email)) errors.studentEmail = "Email is invalid";
   if (Object.keys(errors).length > 0) return fail(errors);
 
   if (
@@ -288,8 +344,13 @@ async function addStudent(text: Text) {
   try {
     await prisma.student.create({
       // Blank becomes null, never "": an empty string would collide with the
-      // next card-less student on the unique column.
-      data: { name, nsheId, rebelCardId: rebelCardId || null, email },
+      // next card-less (or email-less) student on the unique column.
+      data: {
+        name,
+        nsheId,
+        rebelCardId: rebelCardId || null,
+        email: email || null,
+      },
     });
   } catch (error) {
     const info = prismaError(error);
@@ -553,7 +614,10 @@ async function editStudent(text: Text) {
   if (!NSHE_ID_PATTERN.test(nsheId)) {
     errors.editNsheId = "NSHE ID must be 10 digits";
   }
-  if (!validateEmail(email)) errors.editStudentEmail = "Email is invalid";
+  // The email is optional: clearing the field removes it.
+  if (email && !validateEmail(email)) {
+    errors.editStudentEmail = "Email is invalid";
+  }
   if (Object.keys(errors).length > 0) return failFor(id, errors);
 
   if (await nsheMatchesOtherCard(nsheId, id)) {
@@ -563,7 +627,7 @@ async function editStudent(text: Text) {
   try {
     await prisma.student.update({
       where: { id },
-      data: { name, nsheId, email },
+      data: { name, nsheId, email: email || null },
     });
   } catch (error) {
     const info = prismaError(error);
@@ -736,21 +800,142 @@ async function deleteEntry(intent: DeleteIntent, text: Text) {
   return succeed(intent);
 }
 
+// ── Account management (super admin only) ───────────────────
+
+// Approves an email for sign-up. /join refuses every email that is not here.
+async function inviteSignup(text: Text, invitedByEmail: string) {
+  const email = text("inviteEmail").toLowerCase();
+  const errors: FormErrors = {};
+
+  if (!validateEmail(email)) {
+    errors.inviteEmail = "Enter a valid email address";
+  } else {
+    checkLength(errors, "inviteEmail", email, "Email", 254);
+  }
+  if (Object.keys(errors).length > 0) return fail(errors);
+
+  const existing = await prisma.user.findUnique({
+    where: { email },
+    select: { id: true },
+  });
+  if (existing) {
+    return fail({
+      inviteEmail: "This email already has an account. Change its role below.",
+    });
+  }
+
+  try {
+    await prisma.allowedSignup.create({ data: { email, invitedByEmail } });
+  } catch (error) {
+    if (prismaError(error)?.code === "P2002") {
+      return fail({ inviteEmail: "This email is already approved" });
+    }
+    throw error;
+  }
+
+  return succeed("invite-signup");
+}
+
+async function removeInvite(text: Text) {
+  const id = text("id");
+  if (!id) return fail({ invite: "Nothing to remove" });
+
+  try {
+    await prisma.allowedSignup.delete({ where: { id } });
+  } catch (error) {
+    // Already gone (used by the person or removed by someone else): the goal
+    // is met, so this is not an error.
+    if (prismaError(error)?.code !== "P2025") throw error;
+  }
+
+  return succeed("remove-invite");
+}
+
+// Replaces an account's role. Signing up always creates "staff"; this is how a
+// super admin promotes (or demotes) afterwards.
+async function setRole(text: Text, actorId: string) {
+  const userId = text("userId");
+  const role = text("role").toLowerCase();
+
+  if (!userId) return fail({ role: "Choose an account" });
+  if (!ASSIGNABLE_ROLES.includes(role)) {
+    return failFor(userId, { role: "Choose a valid role" });
+  }
+  // Together with the check below, this guarantees a super admin always
+  // remains: the person acting is one, and they cannot change themselves.
+  if (userId === actorId) {
+    return failFor(userId, {
+      role: "You cannot change your own role. Ask another super admin.",
+    });
+  }
+
+  try {
+    // The role check in requireSuperAdmin happened before this point. If two
+    // super admins demote each other at the same moment, both would pass it
+    // and the app could be left with none. So the acting user's role is read
+    // again inside this transaction, and Serializable isolation makes the
+    // database refuse to commit two transactions that each relied on the
+    // other's old data (one fails with P2034).
+    await prisma.$transaction(
+      async (tx) => {
+        const actor = await tx.user.findUnique({
+          where: { id: actorId },
+          select: { roles: true },
+        });
+        if (!actor || !parseRoles(actor.roles).includes("super admin")) {
+          throw new FormRejected({
+            role: "Your role was changed while you were saving. Nothing was saved.",
+          });
+        }
+
+        await tx.user.update({
+          where: { id: userId },
+          data: { roles: role },
+        });
+      },
+      { isolationLevel: "Serializable" },
+    );
+  } catch (error) {
+    if (error instanceof FormRejected) return failFor(userId, error.errors);
+
+    const code = prismaError(error)?.code;
+    if (code === "P2025") {
+      return failFor(userId, { role: "That account no longer exists" });
+    }
+    if (code === "P2034") {
+      return failFor(userId, {
+        role: "Roles were changed by someone else at the same moment. Nothing was saved, so check the list and try again.",
+      });
+    }
+    throw error;
+  }
+
+  return succeed("set-role");
+}
+
 export async function action({ request }: ActionFunctionArgs) {
   const formData = await request.formData();
   const intent = formData.get("intent");
 
   // The loader's check does not cover form posts, so check again here.
-  // Deleting needs a higher role than everything else.
+  // Deleting needs an admin; managing accounts needs a super admin.
   const { user } = await (isDeleteIntent(intent)
     ? requireAdmin(request)
-    : requireStaff(request));
+    : typeof intent === "string" && ACCOUNT_INTENTS.includes(intent)
+      ? requireSuperAdmin(request)
+      : requireStaff(request));
 
   const text: Text = (key) => String(formData.get(key) ?? "").trim();
 
   if (isDeleteIntent(intent)) return deleteEntry(intent, text);
 
   switch (intent) {
+    case "invite-signup":
+      return inviteSignup(text, user.email);
+    case "remove-invite":
+      return removeInvite(text);
+    case "set-role":
+      return setRole(text, user.id);
     case "edit-student":
       return editStudent(text);
     case "edit-machine":
@@ -785,6 +970,12 @@ const TABS: { key: Tab; label: string }[] = [
   { key: "machines", label: "MACHINES" },
   { key: "certs", label: "CERTIFICATIONS" },
 ];
+
+// Only shown to super admins (the loader sends no account data to anyone else).
+const ACCOUNTS_TAB: { key: Tab; label: string } = {
+  key: "accounts",
+  label: "ACCOUNTS",
+};
 
 const ROSTER: Record<
   Tab,
@@ -832,6 +1023,17 @@ const ROSTER: Record<
       { label: "Actions", className: "col-span-1 text-right" },
     ],
   },
+  accounts: {
+    title: "Staff Accounts",
+    placeholder: "Search email or role",
+    empty: "No accounts found.",
+    columns: [
+      { label: "Email", className: "col-span-4" },
+      { label: "Role", className: "col-span-2" },
+      { label: "Created", className: "col-span-2" },
+      { label: "Change role", className: "col-span-4 text-right" },
+    ],
+  },
 };
 
 // Confirmations for actions that happen inside a roster row, shown above it.
@@ -841,6 +1043,8 @@ const ROSTER_MESSAGES: Partial<Record<Intent, string>> = {
   "edit-cert": "Certification updated.",
   "award-cert": "Certification awarded.",
   "revoke-cert": "Certification removed.",
+  "set-role": "Role updated.",
+  "remove-invite": "Approval removed.",
   "delete-student": "Entry deleted.",
   "delete-machine": "Entry deleted.",
   "delete-cert": "Entry deleted.",
@@ -1155,7 +1359,7 @@ function StudentEditPanel({
           <TextField
             id={`edit-email-${row.id}`}
             name="editStudentEmail"
-            label="Email"
+            label="Email (optional)"
             placeholder="j.smith@unlv.nevada.edu"
             defaultValue={row.email}
             error={errors.editStudentEmail}
@@ -1441,11 +1645,16 @@ export default function AdminPage() {
   const filteredCerts = loaderData.certifications.filter((c) =>
     matches([c.name, c.description]),
   );
+  const filteredAccounts = loaderData.accounts.filter((a) =>
+    matches([a.email, a.roles]),
+  );
+  const tabs = loaderData.canManageAccounts ? [...TABS, ACCOUNTS_TAB] : TABS;
 
   const rowCount = {
     users: filteredStudents.length,
     machines: filteredMachines.length,
     certs: filteredCerts.length,
+    accounts: filteredAccounts.length,
   }[activeTab];
   const roster = ROSTER[activeTab];
 
@@ -1520,7 +1729,7 @@ export default function AdminPage() {
         {/* Tabs */}
         <nav className="mt-8 border-b border-gray-700">
           <ul className="flex gap-8">
-            {TABS.map((tab) => (
+            {tabs.map((tab) => (
               <li key={tab.key}>
                 <button
                   type="button"
@@ -1579,7 +1788,7 @@ export default function AdminPage() {
                 />
                 <TextField
                   id="studentEmail"
-                  label="Email"
+                  label="Email (optional)"
                   placeholder="j.smith@unlv.nevada.edu"
                   error={errors.studentEmail}
                   last
@@ -1787,6 +1996,85 @@ export default function AdminPage() {
               </FormCard>
             </>
           ) : null}
+
+          {activeTab === "accounts" && loaderData.canManageAccounts ? (
+            <>
+              {/* Left: approve an email for sign-up */}
+              <FormCard
+                intent="invite-signup"
+                title="Approve a New Staff Sign-up"
+                hint="Only approved emails can create an account on the sign-up page. New accounts start as staff; change the role in the table below once they have signed up."
+                success={ok === "invite-signup" ? "Email approved." : null}
+                formRef={registerForm("invite-signup")}
+              >
+                <TextField
+                  id="inviteEmail"
+                  label="Email to approve"
+                  placeholder="new.staff@unlv.nevada.edu"
+                  error={errors.inviteEmail}
+                  last
+                />
+
+                <SubmitButton
+                  busy={isBusy("invite-signup")}
+                  label="Approve Email"
+                  busyLabel="Approving..."
+                />
+              </FormCard>
+
+              {/* Right: approvals nobody has used yet */}
+              <div className="rounded border border-gray-800 bg-[#0c0c0c] p-6">
+                <h3 className="mb-2 text-sm uppercase text-gray-400">
+                  Waiting to Sign Up
+                </h3>
+                <p className="mb-4 text-xs text-gray-500">
+                  Approved emails that have not created an account yet. An entry
+                  disappears once the person signs up.
+                </p>
+                {errors.invite ? (
+                  <p role="alert" className="mb-4 text-sm text-red-400">
+                    {errors.invite}
+                  </p>
+                ) : null}
+                {loaderData.invites.length === 0 ? (
+                  <p className="text-sm text-gray-400">No pending approvals.</p>
+                ) : (
+                  <ul className="max-h-56 divide-y divide-gray-800 overflow-y-auto">
+                    {loaderData.invites.map((invite) => (
+                      <li
+                        key={invite.id}
+                        className="flex items-center justify-between gap-4 py-2 text-sm"
+                      >
+                        <div className="min-w-0">
+                          <div className="truncate text-gray-200">
+                            {invite.email}
+                          </div>
+                          <div className="truncate text-xs text-gray-500">
+                            Approved {invite.created} by {invite.invitedBy}
+                          </div>
+                        </div>
+                        <Form method="post">
+                          <input
+                            type="hidden"
+                            name="intent"
+                            value="remove-invite"
+                          />
+                          <input type="hidden" name="id" value={invite.id} />
+                          <button
+                            type="submit"
+                            aria-label={`Remove approval for ${invite.email}`}
+                            className="text-xs font-semibold text-red-400 transition-colors hover:text-red-300"
+                          >
+                            Remove
+                          </button>
+                        </Form>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            </>
+          ) : null}
         </div>
         {/* Roster (table-like) for the active tab */}
         <section className="mt-8">
@@ -1854,7 +2142,7 @@ export default function AdminPage() {
                       </div>
 
                       <div className="col-span-3 text-gray-400">
-                        {row.email}
+                        {row.email || "—"}
                       </div>
 
                       <div className="col-span-1 text-right">
@@ -2035,6 +2323,103 @@ export default function AdminPage() {
                       ) : null}
                     </div>
                   ))
+                : null}
+
+              {activeTab === "accounts"
+                ? filteredAccounts.map((row) => {
+                    const isSelf = row.id === loaderData.user.id;
+                    const rowErrors = errorsFor(row.id);
+                    const currentRole = row.roles.trim().toLowerCase();
+                    const isStandardRole =
+                      ASSIGNABLE_ROLES.includes(currentRole);
+
+                    return (
+                      <div
+                        key={row.id}
+                        className="grid grid-cols-12 items-center gap-4 px-6 py-4 text-sm"
+                      >
+                        <div className="col-span-4 truncate font-medium text-white">
+                          {row.email}
+                          {isSelf ? (
+                            <span className="ml-2 text-xs text-gray-500">
+                              (you)
+                            </span>
+                          ) : null}
+                        </div>
+
+                        <div className="col-span-2 text-gray-300">
+                          {row.roles}
+                        </div>
+
+                        <div className="col-span-2 text-gray-400">
+                          {row.created}
+                        </div>
+
+                        <div className="col-span-4 flex justify-end">
+                          {isSelf ? (
+                            <span className="text-xs text-gray-500">
+                              Ask another super admin
+                            </span>
+                          ) : (
+                            <Form
+                              method="post"
+                              className="flex items-center gap-2"
+                            >
+                              <input
+                                type="hidden"
+                                name="intent"
+                                value="set-role"
+                              />
+                              <input
+                                type="hidden"
+                                name="userId"
+                                value={row.id}
+                              />
+                              <label
+                                htmlFor={`role-${row.id}`}
+                                className="sr-only"
+                              >
+                                Role for {row.email}
+                              </label>
+                              <select
+                                id={`role-${row.id}`}
+                                name="role"
+                                defaultValue={isStandardRole ? currentRole : ""}
+                                className="rounded border border-gray-800 bg-[#080808] px-3 py-1.5 text-sm text-gray-200"
+                              >
+                                {isStandardRole ? null : (
+                                  <option value="" disabled>
+                                    {row.roles}
+                                  </option>
+                                )}
+                                {ASSIGNABLE_ROLES.map((role) => (
+                                  <option key={role} value={role}>
+                                    {role}
+                                  </option>
+                                ))}
+                              </select>
+                              <button
+                                type="submit"
+                                disabled={isBusy("set-role")}
+                                className="rounded bg-[#c00000] px-4 py-1.5 text-xs font-semibold transition-opacity hover:opacity-90 disabled:opacity-60"
+                              >
+                                {isBusy("set-role") ? "Saving..." : "Save"}
+                              </button>
+                            </Form>
+                          )}
+                        </div>
+
+                        {rowErrors.role ? (
+                          <p
+                            role="alert"
+                            className="col-span-12 text-xs text-red-400"
+                          >
+                            {rowErrors.role}
+                          </p>
+                        ) : null}
+                      </div>
+                    );
+                  })
                 : null}
             </div>
           </div>

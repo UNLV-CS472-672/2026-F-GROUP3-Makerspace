@@ -19,17 +19,20 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
 
 export const action = async ({ request }: ActionFunctionArgs) => {
   const formData = await request.formData();
-  const email = formData.get("email");
+  const rawEmail = formData.get("email");
   const password = formData.get("password");
   const redirectTo = safeRedirect(formData.get("redirectTo"), "/");
   const remember = formData.get("remember");
 
-  if (!validateEmail(email)) {
+  if (!validateEmail(rawEmail)) {
     return json(
       { errors: { email: "Email is invalid", password: null } },
       { status: 400 },
     );
   }
+
+  // Accounts are created with lowercase emails (see /join), so match that.
+  const email = rawEmail.trim().toLowerCase();
 
   if (typeof password !== "string" || password.length === 0) {
     return json(
@@ -64,6 +67,12 @@ export const action = async ({ request }: ActionFunctionArgs) => {
 
 export const meta: MetaFunction = () => [{ title: "Login" }];
 
+const INPUT_STYLE = {
+  background: "#111111",
+  border: "1px solid #333",
+  fontSize: "16px",
+} as const;
+
 export default function LoginPage() {
   const [searchParams] = useSearchParams();
   const redirectTo = searchParams.get("redirectTo") || "/admin";
@@ -80,101 +89,213 @@ export default function LoginPage() {
   }, [actionData]);
 
   return (
-    <div className="flex min-h-full flex-col justify-center">
-      <div className="mx-auto w-full max-w-md px-8">
-        <Form method="post" className="space-y-6">
-          <div>
-            <label
-              htmlFor="email"
-              className="block text-sm font-medium text-gray-700"
-            >
-              Email address
-            </label>
-            <div className="mt-1">
-              <input
-                ref={emailRef}
-                id="email"
-                required
-                // eslint-disable-next-line jsx-a11y/no-autofocus
-                autoFocus={true}
-                name="email"
-                type="email"
-                autoComplete="email"
-                aria-invalid={actionData?.errors?.email ? true : undefined}
-                aria-describedby="email-error"
-                className="w-full rounded border border-gray-500 px-2 py-1 text-lg"
-              />
-              {actionData?.errors?.email ? (
-                <div className="pt-1 text-red-700" id="email-error">
-                  {actionData.errors.email}
-                </div>
-              ) : null}
-            </div>
-          </div>
-
-          <div>
-            <label
-              htmlFor="password"
-              className="block text-sm font-medium text-gray-700"
-            >
-              Password
-            </label>
-            <div className="mt-1">
-              <input
-                id="password"
-                ref={passwordRef}
-                name="password"
-                type="password"
-                autoComplete="current-password"
-                aria-invalid={actionData?.errors?.password ? true : undefined}
-                aria-describedby="password-error"
-                className="w-full rounded border border-gray-500 px-2 py-1 text-lg"
-              />
-              {actionData?.errors?.password ? (
-                <div className="pt-1 text-red-700" id="password-error">
-                  {actionData.errors.password}
-                </div>
-              ) : null}
-            </div>
-          </div>
-
-          <input type="hidden" name="redirectTo" value={redirectTo} />
-          <button
-            type="submit"
-            className="w-full rounded bg-blue-500 px-4 py-2 text-white hover:bg-blue-600 focus:bg-blue-400"
+    <div
+      className="flex min-h-screen flex-col"
+      style={{ background: "#111111" }}
+    >
+      {/* Header bar (same as the scanner page) */}
+      <header
+        style={{ background: "#B10202" }}
+        className="flex items-center gap-4 px-8 py-4"
+      >
+        <div className="flex items-center gap-3">
+          <div
+            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-white text-sm font-bold"
+            style={{
+              fontFamily: "Oswald, sans-serif",
+              color: "#B10202",
+              fontSize: "11px",
+              lineHeight: 1,
+              textAlign: "center",
+              letterSpacing: "0.05em",
+            }}
           >
-            Log in
-          </button>
-          <div className="flex items-center justify-between">
-            <div className="flex items-center">
-              <input
-                id="remember"
-                name="remember"
-                type="checkbox"
-                className="h-4 w-4 rounded border-gray-300 text-blue-600 focus:ring-blue-500"
-              />
-              <label
-                htmlFor="remember"
-                className="ml-2 block text-sm text-gray-900"
-              >
-                Remember me
-              </label>
-            </div>
-            <div className="text-center text-sm text-gray-500">
-              Don&apos;t have an account?{" "}
-              <Link
-                className="text-blue-500 underline"
-                to={{
-                  pathname: "/join",
-                  search: searchParams.toString(),
+            UNLV
+          </div>
+          <div>
+            <p
+              className="text-xs uppercase tracking-widest text-white/70"
+              style={{ fontFamily: "Oswald, sans-serif" }}
+            >
+              University of Nevada, Las Vegas
+            </p>
+            <p
+              className="text-sm font-semibold text-white"
+              style={{
+                fontFamily: "Oswald, sans-serif",
+                letterSpacing: "0.08em",
+              }}
+            >
+              MAKERSPACE ACCESS SYSTEM
+            </p>
+          </div>
+        </div>
+        <div className="ml-auto">
+          <Link
+            to="/"
+            className="text-xs uppercase tracking-widest text-white/60 transition-colors hover:text-white"
+            style={{ fontFamily: "Oswald, sans-serif" }}
+          >
+            ← Scanner
+          </Link>
+        </div>
+      </header>
+
+      <main className="flex flex-1 flex-col items-center justify-center px-6 py-12">
+        <div
+          className="w-full max-w-md rounded-sm"
+          style={{ background: "#1c1c1c", border: "1px solid #2a2a2a" }}
+        >
+          <div
+            className="h-1 w-full rounded-t-sm"
+            style={{ background: "#B10202" }}
+          />
+
+          <div className="p-8">
+            <h1
+              className="mb-1 text-2xl font-semibold text-white"
+              style={{
+                fontFamily: "Oswald, sans-serif",
+                letterSpacing: "0.05em",
+              }}
+            >
+              STAFF LOGIN
+            </h1>
+            <p className="mb-8 text-sm" style={{ color: "#666666" }}>
+              Sign in to manage students, machines and certifications.
+            </p>
+
+            <Form method="post" className="space-y-4">
+              <div>
+                <label
+                  htmlFor="email"
+                  className="mb-2 block text-xs uppercase tracking-widest"
+                  style={{ fontFamily: "Oswald, sans-serif", color: "#888888" }}
+                >
+                  Email address
+                </label>
+                <input
+                  ref={emailRef}
+                  id="email"
+                  required
+                  // eslint-disable-next-line jsx-a11y/no-autofocus
+                  autoFocus={true}
+                  name="email"
+                  type="email"
+                  autoComplete="email"
+                  aria-invalid={actionData?.errors?.email ? true : undefined}
+                  aria-describedby="email-error"
+                  className="w-full rounded-sm px-4 py-3 text-white placeholder-white/20 focus:outline-none"
+                  style={INPUT_STYLE}
+                  onFocus={(e) => (e.target.style.borderColor = "#B10202")}
+                  onBlur={(e) => (e.target.style.borderColor = "#333")}
+                />
+                {actionData?.errors?.email ? (
+                  <div
+                    className="mt-2 rounded-sm px-4 py-3 text-sm"
+                    id="email-error"
+                    role="alert"
+                    style={{
+                      background: "#2a0000",
+                      border: "1px solid #5a0000",
+                      color: "#ff8080",
+                    }}
+                  >
+                    {actionData.errors.email}
+                  </div>
+                ) : null}
+              </div>
+
+              <div>
+                <label
+                  htmlFor="password"
+                  className="mb-2 block text-xs uppercase tracking-widest"
+                  style={{ fontFamily: "Oswald, sans-serif", color: "#888888" }}
+                >
+                  Password
+                </label>
+                <input
+                  id="password"
+                  ref={passwordRef}
+                  name="password"
+                  type="password"
+                  autoComplete="current-password"
+                  aria-invalid={actionData?.errors?.password ? true : undefined}
+                  aria-describedby="password-error"
+                  className="w-full rounded-sm px-4 py-3 text-white placeholder-white/20 focus:outline-none"
+                  style={INPUT_STYLE}
+                  onFocus={(e) => (e.target.style.borderColor = "#B10202")}
+                  onBlur={(e) => (e.target.style.borderColor = "#333")}
+                />
+                {actionData?.errors?.password ? (
+                  <div
+                    className="mt-2 rounded-sm px-4 py-3 text-sm"
+                    id="password-error"
+                    role="alert"
+                    style={{
+                      background: "#2a0000",
+                      border: "1px solid #5a0000",
+                      color: "#ff8080",
+                    }}
+                  >
+                    {actionData.errors.password}
+                  </div>
+                ) : null}
+              </div>
+
+              <input type="hidden" name="redirectTo" value={redirectTo} />
+              <button
+                type="submit"
+                className="w-full rounded-sm py-3 font-semibold uppercase tracking-widest text-white transition-all hover:opacity-90"
+                style={{
+                  fontFamily: "Oswald, sans-serif",
+                  letterSpacing: "0.15em",
+                  background: "#B10202",
+                  fontSize: "15px",
                 }}
               >
-                Sign up
-              </Link>
-            </div>
+                Log in
+              </button>
+
+              <div className="flex items-center justify-between pt-2">
+                <div className="flex items-center">
+                  <input
+                    id="remember"
+                    name="remember"
+                    type="checkbox"
+                    className="h-4 w-4 rounded border-gray-600 bg-transparent"
+                    style={{ accentColor: "#B10202" }}
+                  />
+                  <label
+                    htmlFor="remember"
+                    className="ml-2 block text-sm text-gray-400"
+                  >
+                    Remember me
+                  </label>
+                </div>
+                <div className="text-center text-sm text-gray-500">
+                  Have an approved email?{" "}
+                  <Link
+                    className="underline transition-colors hover:text-white"
+                    style={{ color: "#ff8080" }}
+                    to={{
+                      pathname: "/join",
+                      search: searchParams.toString(),
+                    }}
+                  >
+                    Sign up
+                  </Link>
+                </div>
+              </div>
+            </Form>
           </div>
-        </Form>
-      </div>
+        </div>
+
+        <p className="mt-8 text-center text-xs" style={{ color: "#444" }}>
+          Access is logged per university policy.{" "}
+          <span style={{ color: "#666" }}>Unauthorized use is prohibited.</span>
+        </p>
+      </main>
     </div>
   );
 }

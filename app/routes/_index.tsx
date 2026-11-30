@@ -14,7 +14,9 @@ export const meta: MetaFunction = () => [{ title: "Scan your RebelCard" }];
 export async function action(args: ActionFunctionArgs) {
   const formData = await args.request.formData();
   const rawScan = formData.get("rebelCardId");
-  const scanned = typeof rawScan === "string" ? rawScan.trim() : "";
+  // Scanners can pad the number with extra characters (for example ";" and
+  // "?"). Card numbers and NSHE IDs are digits only, so keep just the digits.
+  const scanned = typeof rawScan === "string" ? rawScan.replace(/\D/g, "") : "";
   if (!scanned) {
     return { error: "Invalid RebelCard ID" };
   }
