@@ -45,6 +45,8 @@ const db = vi.hoisted(() => ({
   },
   machineRequirement: { create: vi.fn() },
   studentCertification: { create: vi.fn(), delete: vi.fn() },
+  user: { findMany: vi.fn(), findUnique: vi.fn(), update: vi.fn() },
+  allowedSignup: { findMany: vi.fn(), create: vi.fn(), delete: vi.fn() },
   adminAuditLog: { create: vi.fn() },
   $transaction: vi.fn(),
 }));
@@ -84,6 +86,9 @@ const allWrites = [
   db.machineRequirement.create,
   db.studentCertification.create,
   db.studentCertification.delete,
+  db.user.update,
+  db.allowedSignup.create,
+  db.allowedSignup.delete,
 ];
 
 // Reset every mock explicitly (instead of relying on restoreAllMocks, whose
@@ -128,6 +133,15 @@ beforeEach(() => {
   db.student.delete.mockResolvedValue({});
   db.machine.delete.mockResolvedValue({});
   db.certification.delete.mockResolvedValue({});
+
+  db.user.findMany.mockResolvedValue([]);
+  // No existing account unless a test says so.
+  db.user.findUnique.mockResolvedValue(null);
+  db.user.update.mockResolvedValue({});
+  db.allowedSignup.findMany.mockResolvedValue([]);
+  db.allowedSignup.create.mockResolvedValue({});
+  db.allowedSignup.delete.mockResolvedValue({});
+  db.adminAuditLog.create.mockResolvedValue({});
 });
 
 describe("admin loader", () => {
@@ -254,6 +268,30 @@ describe("admin loader", () => {
 
     expect(result).toMatchObject({
       students: [{ id: "s2", rebel: "", certs: 0, held: [] }],
+    });
+  });
+
+  it("returns an empty email value for students without an email", async () => {
+    vi.spyOn(sessionModule, "getUser").mockResolvedValue(
+      makeUser({ id: "user-8", email: "staff3@example.com", roles: "staff" }),
+    );
+    db.student.findMany.mockResolvedValue([
+      {
+        id: "s3",
+        name: "No Email",
+        nsheId: "2007770002",
+        rebelCardId: null,
+        email: null,
+        certifications: [],
+      },
+    ]);
+
+    const request = new Request("http://localhost/admin");
+    const result = await loader({ request } as LoaderFunctionArgs);
+
+    // The page searches and prints this value, so it must never be null.
+    expect(result).toMatchObject({
+      students: [{ id: "s3", email: "", certs: 0 }],
     });
   });
 
@@ -501,6 +539,12 @@ describe("admin action", () => {
       studentId: "s1",
       revokeCertId: "c1",
     },
+    "invite-signup": {
+      intent: "invite-signup",
+      inviteEmail: "  New.Staff@UNLV.nevada.edu ",
+    },
+    "remove-invite": { intent: "remove-invite", id: "inv1" },
+    "set-role": { intent: "set-role", userId: "user-9", role: "admin" },
   };
 
   describe("access control", () => {
@@ -566,6 +610,29 @@ describe("admin action", () => {
       expect(db.student.create).toHaveBeenCalledWith({
         data: expect.objectContaining({ rebelCardId: null }),
       });
+    });
+
+    it.each([[""], ["   "]])(
+      "creates a student without an email (%j stored as null)",
+      async (studentEmail) => {
+        asStaff();
+        const res = await run({ ...forms["add-student"], studentEmail });
+
+        expect(await bodyOf(res)).toMatchObject({ ok: "add-student" });
+        // Never "": an empty string would collide on the unique email column.
+        expect(db.student.create).toHaveBeenCalledWith({
+          data: expect.objectContaining({ email: null }),
+        });
+      },
+    );
+
+    it("still rejects an email that is typed but malformed", async () => {
+      asStaff();
+      const res = await run({ ...forms["add-student"], studentEmail: "nope" });
+
+      expect(res.status).toBe(400);
+      expect((await bodyOf(res)).errors).toHaveProperty("studentEmail");
+      expectNoWrites();
     });
 
     it("accepts a 14-digit library barcode as the card", async () => {
@@ -1062,6 +1129,20 @@ describe("admin action", () => {
       });
     });
 
+    it.each([[""], ["   "]])(
+      "clears the email when the field is left blank (%j stored as null)",
+      async (editStudentEmail) => {
+        asStaff();
+        const res = await run({ ...forms["edit-student"], editStudentEmail });
+
+        expect(await bodyOf(res)).toMatchObject({ ok: "edit-student" });
+        expect(db.student.update).toHaveBeenCalledWith({
+          where: { id: "s1" },
+          data: expect.objectContaining({ email: null }),
+        });
+      },
+    );
+
     it("returns errors against the edited row for bad input", async () => {
       asStaff();
       const res = await run({
@@ -1400,5 +1481,388 @@ describe("admin action", () => {
       expect(res.status).toBe(400);
       expect((await bodyOf(res)).errors).toHaveProperty("requirementMachineId");
     });
+  });
+
+  describe("account management (super admin only)", () => {
+    const asRole = (roles: string) =>
+      vi
+        .spyOn(sessionModule, "getUser")
+        .mockResolvedValue(
+          makeUser({ id: "boss-1", email: "boss@example.com", roles }),
+        );
+
+    const accountIntents = ["invite-signup", "remove-invite", "set-role"];
+
+    describe.each(["staff", "admin"])("as %s", (role) => {
+      it.each(accountIntents)("forbids %s", async (intent) => {
+        asRole(role);
+
+        await expect(run(forms[intent])).rejects.toMatchObject({
+          status: 403,
+        });
+        expectNoWrites();
+      });
+    });
+
+    describe("approving a sign-up", () => {
+      it("stores the email trimmed and lowercase, with who approved it", async () => {
+        asRole("super admin");
+        const res = await run(forms["invite-signup"]);
+
+        expect(await bodyOf(res)).toMatchObject({ ok: "invite-signup" });
+        expect(db.allowedSignup.create).toHaveBeenCalledWith({
+          data: {
+            email: "new.staff@unlv.nevada.edu",
+            invitedByEmail: "boss@example.com",
+          },
+        });
+      });
+
+      it.each([[""], ["not-an-email"], ["a@"]])(
+        "rejects the invalid email %j",
+        async (inviteEmail) => {
+          asRole("super admin");
+          const res = await run({ intent: "invite-signup", inviteEmail });
+
+          expect(res.status).toBe(400);
+          expect((await bodyOf(res)).errors).toHaveProperty("inviteEmail");
+          expect(db.allowedSignup.create).not.toHaveBeenCalled();
+        },
+      );
+
+      it("rejects an overly long email", async () => {
+        asRole("super admin");
+        const res = await run({
+          intent: "invite-signup",
+          inviteEmail: `${"a".repeat(250)}@x.com`,
+        });
+
+        expect(res.status).toBe(400);
+        expect((await bodyOf(res)).errors.inviteEmail).toMatch(/254/);
+        expect(db.allowedSignup.create).not.toHaveBeenCalled();
+      });
+
+      it("rejects an email that already has an account", async () => {
+        asRole("super admin");
+        db.user.findUnique.mockResolvedValue({ id: "user-9" });
+        const res = await run(forms["invite-signup"]);
+
+        expect(res.status).toBe(400);
+        expect((await bodyOf(res)).errors.inviteEmail).toMatch(
+          /already has an account/,
+        );
+        expect(db.user.findUnique).toHaveBeenCalledWith({
+          where: { email: "new.staff@unlv.nevada.edu" },
+          select: { id: true },
+        });
+        expect(db.allowedSignup.create).not.toHaveBeenCalled();
+      });
+
+      it("reports an email that is already approved", async () => {
+        asRole("super admin");
+        db.allowedSignup.create.mockRejectedValue({ code: "P2002" });
+        const res = await run(forms["invite-signup"]);
+
+        expect(res.status).toBe(400);
+        expect((await bodyOf(res)).errors.inviteEmail).toMatch(
+          /already approved/,
+        );
+      });
+
+      it("rethrows unexpected database errors", async () => {
+        asRole("super admin");
+        db.allowedSignup.create.mockRejectedValue(new Error("db down"));
+
+        await expect(run(forms["invite-signup"])).rejects.toThrow("db down");
+      });
+    });
+
+    describe("removing an approval", () => {
+      it("deletes the approval", async () => {
+        asRole("super admin");
+        const res = await run(forms["remove-invite"]);
+
+        expect(await bodyOf(res)).toMatchObject({ ok: "remove-invite" });
+        expect(db.allowedSignup.delete).toHaveBeenCalledWith({
+          where: { id: "inv1" },
+        });
+      });
+
+      it("rejects a request without an id", async () => {
+        asRole("super admin");
+        const res = await run({ intent: "remove-invite", id: " " });
+
+        expect(res.status).toBe(400);
+        expect((await bodyOf(res)).errors).toHaveProperty("invite");
+        expect(db.allowedSignup.delete).not.toHaveBeenCalled();
+      });
+
+      it("treats an approval that is already gone as success", async () => {
+        asRole("super admin");
+        db.allowedSignup.delete.mockRejectedValue({ code: "P2025" });
+        const res = await run(forms["remove-invite"]);
+
+        expect(res.status).toBe(200);
+        expect(await bodyOf(res)).toMatchObject({ ok: "remove-invite" });
+      });
+
+      it("rethrows unexpected database errors", async () => {
+        asRole("super admin");
+        db.allowedSignup.delete.mockRejectedValue(new Error("db down"));
+
+        await expect(run(forms["remove-invite"])).rejects.toThrow("db down");
+      });
+    });
+
+    describe("changing a role", () => {
+      // Inside the transaction the acting user is read again; by default they
+      // are still a super admin.
+      beforeEach(() => {
+        db.user.findUnique.mockResolvedValue({ roles: "super admin" });
+      });
+
+      it("re-checks the acting user inside a serializable transaction", async () => {
+        asRole("super admin");
+        await run(forms["set-role"]);
+
+        expect(db.$transaction).toHaveBeenCalledWith(expect.any(Function), {
+          isolationLevel: "Serializable",
+        });
+        expect(db.user.findUnique).toHaveBeenCalledWith({
+          where: { id: "boss-1" },
+          select: { roles: true },
+        });
+      });
+
+      it.each([
+        ["no longer a super admin", { roles: "admin" }],
+        ["demoted with a differently written role", { roles: "Staff" }],
+        ["deleted", null],
+      ])(
+        "saves nothing when the acting user was %s while saving",
+        async (_label, actor) => {
+          asRole("super admin");
+          db.user.findUnique.mockResolvedValue(actor);
+
+          const res = await run(forms["set-role"]);
+
+          expect(res.status).toBe(400);
+          expect(await bodyOf(res)).toMatchObject({
+            target: "user-9",
+            errors: { role: expect.stringMatching(/Nothing was saved/) },
+          });
+          expect(db.user.update).not.toHaveBeenCalled();
+        },
+      );
+
+      it("still recognizes a super admin among several roles", async () => {
+        asRole("super admin");
+        db.user.findUnique.mockResolvedValue({ roles: "Staff, Super Admin" });
+
+        const res = await run(forms["set-role"]);
+
+        expect(await bodyOf(res)).toMatchObject({ ok: "set-role" });
+        expect(db.user.update).toHaveBeenCalledTimes(1);
+      });
+
+      it("records saved account changes in the audit log, and only those", async () => {
+        asRole("super admin");
+        db.user.findUnique.mockResolvedValue({ roles: "super admin" });
+
+        await run(forms["set-role"]);
+        expect(db.adminAuditLog.create).toHaveBeenCalledWith({
+          data: {
+            actorId: "boss-1",
+            action: "set-role",
+            entityType: "account",
+            entityId: "user-9",
+            details: "admin",
+          },
+        });
+
+        db.adminAuditLog.create.mockClear();
+        await run({ ...forms["set-role"], role: "not-a-role" });
+        expect(db.adminAuditLog.create).not.toHaveBeenCalled();
+      });
+
+      it("tells the user to retry when the database reports a write conflict", async () => {
+        asRole("super admin");
+        // P2034 is what Prisma reports when Postgres aborts one of two
+        // conflicting serializable transactions.
+        db.$transaction.mockRejectedValue({ code: "P2034" });
+
+        const res = await run(forms["set-role"]);
+
+        expect(res.status).toBe(400);
+        expect(await bodyOf(res)).toMatchObject({
+          target: "user-9",
+          errors: { role: expect.stringMatching(/same moment/) },
+        });
+      });
+
+      it.each(["staff", "admin", "super admin"])(
+        "lets a super admin set the role to %s",
+        async (role) => {
+          asRole("super admin");
+          const res = await run({ ...forms["set-role"], role });
+
+          expect(await bodyOf(res)).toMatchObject({ ok: "set-role" });
+          expect(db.user.update).toHaveBeenCalledWith({
+            where: { id: "user-9" },
+            data: { roles: role },
+          });
+        },
+      );
+
+      it("normalizes the role to lowercase", async () => {
+        asRole("super admin");
+        await run({ ...forms["set-role"], role: " ADMIN " });
+
+        expect(db.user.update).toHaveBeenCalledWith({
+          where: { id: "user-9" },
+          data: { roles: "admin" },
+        });
+      });
+
+      it.each([[""], ["owner"], ["staff, admin"], ["super"]])(
+        "rejects the unknown role %j",
+        async (role) => {
+          asRole("super admin");
+          const res = await run({ ...forms["set-role"], role });
+
+          expect(res.status).toBe(400);
+          expect(await bodyOf(res)).toMatchObject({
+            target: "user-9",
+            errors: { role: expect.stringMatching(/valid role/) },
+          });
+          expect(db.user.update).not.toHaveBeenCalled();
+        },
+      );
+
+      it("does not let a super admin change their own role", async () => {
+        asRole("super admin");
+        const res = await run({
+          intent: "set-role",
+          userId: "boss-1",
+          role: "staff",
+        });
+
+        expect(res.status).toBe(400);
+        expect(await bodyOf(res)).toMatchObject({
+          target: "boss-1",
+          errors: { role: expect.stringMatching(/own role/) },
+        });
+        expect(db.user.update).not.toHaveBeenCalled();
+      });
+
+      it("rejects a request without an account", async () => {
+        asRole("super admin");
+        const res = await run({
+          intent: "set-role",
+          userId: "",
+          role: "staff",
+        });
+
+        expect(res.status).toBe(400);
+        expect((await bodyOf(res)).errors).toHaveProperty("role");
+        expect(db.user.update).not.toHaveBeenCalled();
+      });
+
+      it("reports an account that no longer exists", async () => {
+        asRole("super admin");
+        db.user.update.mockRejectedValue({ code: "P2025" });
+        const res = await run(forms["set-role"]);
+
+        expect(res.status).toBe(400);
+        expect(await bodyOf(res)).toMatchObject({
+          target: "user-9",
+          errors: { role: expect.stringMatching(/no longer exists/) },
+        });
+      });
+
+      it("rethrows unexpected database errors", async () => {
+        asRole("super admin");
+        db.user.update.mockRejectedValue(new Error("db down"));
+
+        await expect(run(forms["set-role"])).rejects.toThrow("db down");
+      });
+    });
+  });
+});
+
+describe("admin loader: account management", () => {
+  const load = (roles: string) => {
+    vi.spyOn(sessionModule, "getUser").mockResolvedValue(
+      makeUser({ id: "boss-1", email: "boss@example.com", roles }),
+    );
+    return loader({
+      request: new Request("http://localhost/admin"),
+    } as LoaderFunctionArgs);
+  };
+
+  it.each(["staff", "admin"])(
+    "sends %s users no account data",
+    async (role) => {
+      const result = await load(role);
+
+      expect(result).toMatchObject({
+        canManageAccounts: false,
+        accounts: [],
+        invites: [],
+      });
+      expect(db.user.findMany).not.toHaveBeenCalled();
+      expect(db.allowedSignup.findMany).not.toHaveBeenCalled();
+    },
+  );
+
+  it("sends a super admin the accounts and pending approvals", async () => {
+    db.user.findMany.mockResolvedValue([
+      {
+        id: "user-9",
+        email: "jane@example.com",
+        roles: "staff",
+        createdAt: new Date("2026-11-20T10:00:00Z"),
+      },
+    ]);
+    db.allowedSignup.findMany.mockResolvedValue([
+      {
+        id: "inv1",
+        email: "new@example.com",
+        invitedByEmail: "boss@example.com",
+        createdAt: new Date("2026-11-27T10:00:00Z"),
+      },
+    ]);
+
+    const result = await load("super admin");
+
+    expect(result).toMatchObject({
+      canManageAccounts: true,
+      accounts: [
+        {
+          id: "user-9",
+          email: "jane@example.com",
+          roles: "staff",
+          created: "2026-11-20",
+        },
+      ],
+      invites: [
+        {
+          id: "inv1",
+          email: "new@example.com",
+          invitedBy: "boss@example.com",
+          created: "2026-11-27",
+        },
+      ],
+    });
+  });
+
+  it("never sends password data", async () => {
+    await load("super admin");
+
+    expect(db.user.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        select: { id: true, email: true, roles: true, createdAt: true },
+      }),
+    );
   });
 });

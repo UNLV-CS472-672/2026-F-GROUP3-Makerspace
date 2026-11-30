@@ -66,6 +66,40 @@ describe("scanner action", () => {
     });
   });
 
+  it.each([
+    [";1001234567?", "padding at both ends"],
+    ["10012?34567", "characters inside the number"],
+    ["%10-01 23*4567??", "several kinds of padding"],
+  ])("ignores scanner padding in %j (%s)", async (value) => {
+    db.student.findUnique.mockResolvedValueOnce(maria);
+
+    await scan({ rebelCardId: value });
+
+    expect(db.student.findUnique).toHaveBeenCalledWith({
+      where: { rebelCardId: "1001234567" },
+    });
+  });
+
+  it("looks up the NSHE ID from a padded scan too", async () => {
+    db.student.findUnique
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(maria);
+
+    const res = (await scan({ rebelCardId: "?2001234567;" })) as Response;
+
+    expect(res.headers.get("Location")).toBe("/results/2001234567");
+    expect(db.student.findUnique).toHaveBeenNthCalledWith(2, {
+      where: { nsheId: "2001234567" },
+    });
+  });
+
+  it("rejects a scan with no digits at all", async () => {
+    const result = await scan({ rebelCardId: ";?abc" });
+
+    expect(result).toEqual({ error: "Invalid RebelCard ID" });
+    expect(db.student.findUnique).not.toHaveBeenCalled();
+  });
+
   it("reports a number that matches neither a card nor an NSHE ID", async () => {
     const result = await scan({ rebelCardId: "9999999999" });
 
