@@ -1536,6 +1536,12 @@ export default function AdminPage() {
             >
               ← STUDENT SCANNER
             </Link>
+            <Link
+              to="/admin/export"
+              className="text-sm font-semibold transition-opacity hover:opacity-80"
+            >
+              EXPORT LOGS
+            </Link>
             {/* Logging out changes the session, so it must be a POST. */}
             <Form method="post" action="/logout">
               <button
