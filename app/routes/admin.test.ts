@@ -47,6 +47,7 @@ const db = vi.hoisted(() => ({
   studentCertification: { create: vi.fn(), delete: vi.fn() },
   user: { findMany: vi.fn(), findUnique: vi.fn(), update: vi.fn() },
   allowedSignup: { findMany: vi.fn(), create: vi.fn(), delete: vi.fn() },
+  adminAuditLog: { create: vi.fn() },
   $transaction: vi.fn(),
 }));
 vi.mock("~/db.server", () => ({ prisma: db }));
@@ -140,6 +141,7 @@ beforeEach(() => {
   db.allowedSignup.findMany.mockResolvedValue([]);
   db.allowedSignup.create.mockResolvedValue({});
   db.allowedSignup.delete.mockResolvedValue({});
+  db.adminAuditLog.create.mockResolvedValue({});
 });
 
 describe("admin loader", () => {
@@ -1661,6 +1663,26 @@ describe("admin action", () => {
 
         expect(await bodyOf(res)).toMatchObject({ ok: "set-role" });
         expect(db.user.update).toHaveBeenCalledTimes(1);
+      });
+
+      it("records saved account changes in the audit log, and only those", async () => {
+        asRole("super admin");
+        db.user.findUnique.mockResolvedValue({ roles: "super admin" });
+
+        await run(forms["set-role"]);
+        expect(db.adminAuditLog.create).toHaveBeenCalledWith({
+          data: {
+            actorId: "boss-1",
+            action: "set-role",
+            entityType: "account",
+            entityId: "user-9",
+            details: "admin",
+          },
+        });
+
+        db.adminAuditLog.create.mockClear();
+        await run({ ...forms["set-role"], role: "not-a-role" });
+        expect(db.adminAuditLog.create).not.toHaveBeenCalled();
       });
 
       it("tells the user to retry when the database reports a write conflict", async () => {

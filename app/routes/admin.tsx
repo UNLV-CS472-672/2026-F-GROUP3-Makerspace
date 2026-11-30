@@ -14,6 +14,7 @@ import {
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import { prisma } from "~/db.server";
+import { logAdminAction } from "~/models/audit.server";
 import { getUser } from "~/session.server";
 import { validateEmail } from "~/utils";
 
@@ -913,6 +914,25 @@ async function setRole(text: Text, actorId: string) {
   return succeed("set-role");
 }
 
+const AUDIT_ENTITY: Record<Intent, string> = {
+  "add-student": "student",
+  "link-card": "student",
+  "edit-student": "student",
+  "delete-student": "student",
+  "award-cert": "student",
+  "revoke-cert": "student",
+  "add-machine": "machine",
+  "edit-machine": "machine",
+  "delete-machine": "machine",
+  "link-requirement": "machine",
+  "add-cert": "certification",
+  "edit-cert": "certification",
+  "delete-cert": "certification",
+  "invite-signup": "account",
+  "remove-invite": "account",
+  "set-role": "account",
+};
+
 export async function action({ request }: ActionFunctionArgs) {
   const formData = await request.formData();
   const intent = formData.get("intent");
@@ -927,6 +947,30 @@ export async function action({ request }: ActionFunctionArgs) {
 
   const text: Text = (key) => String(formData.get(key) ?? "").trim();
 
+  const response = await runIntent(intent, text, user);
+
+  // Successful responses set `ok` to the intent name. Failures set it to null,
+  // so only saved changes are logged.
+  const { ok } = await response.clone().json();
+  if (ok) {
+    await logAdminAction({
+      actorId: user.id,
+      action: ok,
+      entityType: AUDIT_ENTITY[ok as Intent],
+      entityId: text("id") || text("studentId") || text("userId") || null,
+      details:
+        text("certificationId") || text("role") || text("inviteEmail") || null,
+    });
+  }
+
+  return response;
+}
+
+async function runIntent(
+  intent: FormDataEntryValue | null,
+  text: Text,
+  user: { id: string; email: string },
+) {
   if (isDeleteIntent(intent)) return deleteEntry(intent, text);
 
   switch (intent) {
@@ -1361,7 +1405,7 @@ function StudentEditPanel({
             name="editStudentEmail"
             label="Email (optional)"
             placeholder="j.smith@unlv.nevada.edu"
-            defaultValue={row.email}
+            defaultValue={row.email ?? ""}
             error={errors.editStudentEmail}
           />
 
@@ -1637,7 +1681,7 @@ export default function AdminPage() {
     !query || values.some((value) => value.toLowerCase().includes(query));
 
   const filteredStudents = loaderData.students.filter((s) =>
-    matches([s.name, s.nshe, s.rebel, s.email]),
+    matches([s.name, s.nshe, s.rebel, s.email ?? ""]),
   );
   const filteredMachines = loaderData.machines.filter((m) =>
     matches([m.name, m.category, ...m.requires]),

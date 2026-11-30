@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 // The database is mocked, so these tests never touch a real Postgres.
 const db = vi.hoisted(() => ({
   student: { findUnique: vi.fn(), findMany: vi.fn() },
+  accessLog: { create: vi.fn() },
 }));
 vi.mock("~/db.server", () => ({ prisma: db }));
 

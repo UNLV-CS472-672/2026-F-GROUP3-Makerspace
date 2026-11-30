@@ -23,6 +23,8 @@ model User {
   awardedCertifications StudentCertification[]
   restrictionsCreated StudentRestriction[] @relation("RestrictionCreatedBy")
   restrictionsRevoked StudentRestriction[] @relation("RestrictionRevokedBy")
+  loginLogs AdminLog[]
+  auditLogs AdminAuditLog[]
 }
 
 model Password {
@@ -64,6 +66,7 @@ model Student {
   certifications StudentCertification[]
   accessLogs     AccessLog[]
   restrictions  StudentRestriction[]
+  machineUsage MachineUsageLog[]
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -153,6 +156,7 @@ model Machine {
   categoryId String
 
   requirements MachineRequirement[]
+  usageLogs MachineUsageLog[]
 
   @@index([categoryId])
 }
@@ -184,7 +188,49 @@ model AccessLog {
 
   student   Student? @relation(fields: [studentId], references: [id], onDelete: SetNull, onUpdate: Cascade)
   studentId String?
+  studentName String?
 
   @@index([studentId, scannedAt])
   @@index([scannedAt])
+}
+
+model AdminLog {
+  id       String   @id @default(cuid())
+  email    String
+  success  Boolean
+  loggedAt DateTime @default(now())
+
+  user   User?   @relation(fields: [userId], references: [id], onDelete: SetNull)
+  userId String?
+
+  @@index([loggedAt])
+}
+
+model AdminAuditLog {
+  id         String   @id @default(cuid())
+  action     String
+  entityType String
+  entityId   String?
+  details    String?
+  occurredAt DateTime @default(now())
+
+  actor   User?   @relation(fields: [actorId], references: [id], onDelete: SetNull)
+  actorId String?
+
+  @@index([occurredAt])
+}
+
+model MachineUsageLog {
+  id        String    @id @default(cuid())
+  startedAt DateTime  @default(now())
+  endedAt   DateTime?
+
+  machine   Machine @relation(fields: [machineId], references: [id], onDelete: Cascade)
+  machineId String
+
+  student   Student? @relation(fields: [studentId], references: [id], onDelete: SetNull)
+  studentId String?
+
+  @@index([machineId, startedAt])
+  @@index([startedAt])
 }
