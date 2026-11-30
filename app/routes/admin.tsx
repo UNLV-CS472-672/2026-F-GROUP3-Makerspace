@@ -1749,6 +1749,14 @@ export default function AdminPage() {
             >
               ← STUDENT SCANNER
             </Link>
+            {loaderData.canDelete ? (
+              <Link
+                to="/admin/import"
+                className="text-sm font-semibold transition-opacity hover:opacity-80"
+              >
+                IMPORT STUDENTS
+              </Link>
+            ) : null}
             <Link
               to="/admin/export"
               className="text-sm font-semibold transition-opacity hover:opacity-80"
