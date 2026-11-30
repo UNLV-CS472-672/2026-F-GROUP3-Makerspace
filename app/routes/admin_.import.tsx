@@ -5,12 +5,12 @@ import {
   json, redirect, unstable_createMemoryUploadHandler,
   unstable_parseMultipartFormData, type ActionFunctionArgs, type LoaderFunctionArgs,
 } from "@remix-run/node";
-import { Form, Link, useActionData, useNavigation } from "@remix-run/react";
+import { Form, Link, useActionData, useLoaderData, useNavigation } from "@remix-run/react";
 
 import { prisma } from "~/db.server";
 import {
   activeRestrictionFilter, applyStudentImport, MAX_CSV_BYTES, MAX_NOTE_LENGTH,
-  NSHE_PATTERN, parseStudentCsv, planStudentImport, readyRows, type PlannedRow,
+  NSHE_PATTERN, parseStudentCsv, planStudentImport, readyRows, type CertificationMapping, type PlannedRow,
 } from "~/models/student-import.server";
 import { getUser } from "~/session.server";
 
@@ -36,7 +36,8 @@ export function headers() {
 
 export async function loader({ request }: LoaderFunctionArgs) {
   await requireImporter(request);
-  return json({}, { headers: privateHeaders });
+  const certifications = await prisma.certification.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true } });
+  return json({ certifications }, { headers: privateHeaders });
 }
 
 class ImportError extends Error {}
@@ -46,6 +47,16 @@ async function checkActor(db: Prisma.TransactionClient, id: string) {
   if (!user || !canManage(user) || ("mustChangePassword" in user && user.mustChangePassword === true)) {
     throw new ImportError("Your account permissions changed. Sign in again.");
   }
+}
+
+async function readMapping(db: Prisma.TransactionClient, safetyId: string, me130Id: string): Promise<CertificationMapping> {
+  if (safetyId && safetyId === me130Id) throw new ImportError("Choose different certification records for the two training columns.");
+  const ids = [safetyId, me130Id].filter(Boolean);
+  const catalog = ids.length ? await db.certification.findMany({ where: { id: { in: ids } }, select: { id: true, name: true } }) : [];
+  const safety = catalog.find((cert) => cert.id === safetyId) ?? null;
+  const me130 = catalog.find((cert) => cert.id === me130Id) ?? null;
+  if ((safetyId && !safety) || (me130Id && !me130)) throw new ImportError("A selected certification is no longer available. Reload the page.");
+  return { safety, me130 };
 }
 
 function previewToken(actorId: string, plan: PlannedRow[]) {
@@ -87,6 +98,9 @@ interface ImportResponse {
     newStudents: number;
     notes: number;
     restrictions: number;
+    certifications: number;
+    safetyId: string;
+    me130Id: string;
     rows: { row: number; name: string; nsheId: string; status: string; ready: boolean }[];
   };
   student?: NonNullable<Awaited<ReturnType<typeof lookupStudent>>>;
@@ -121,7 +135,8 @@ export async function action({ request }: ActionFunctionArgs) {
         return reply({ error: error instanceof Error ? error.message : "Invalid CSV." }, 400);
       }
       if (intent === "preview") {
-        const plan = await planStudentImport(prisma, rows);
+        const mapping = await readMapping(prisma, field("safetyId"), field("me130Id"));
+        const plan = await planStudentImport(prisma, rows, mapping);
         const ready = readyRows(plan);
         return reply({ preview: {
           token: previewToken(user.id, plan),
@@ -129,15 +144,19 @@ export async function action({ request }: ActionFunctionArgs) {
           newStudents: ready.filter((row) => row.addStudent).length,
           notes: ready.filter((row) => row.addNote).length,
           restrictions: ready.filter((row) => row.addRestriction).length,
+          certifications: ready.reduce((sum, row) => sum + row.certifications.length, 0),
+          safetyId: field("safetyId"),
+          me130Id: field("me130Id"),
           rows: plan.map((row) => ({
             row: row.row, name: row.name, nsheId: row.nsheId, status: row.status,
-            ready: row.addStudent || row.addNote || row.addRestriction,
+            ready: row.addStudent || row.addNote || row.addRestriction || row.certifications.length > 0,
           })),
         } });
       }
       const counts = await prisma.$transaction(async (tx) => {
         await checkActor(tx, user.id);
-        const plan = await planStudentImport(tx, rows);
+        const mapping = await readMapping(tx, field("safetyId"), field("me130Id"));
+        const plan = await planStudentImport(tx, rows, mapping);
         const ready = readyRows(plan);
         if (!ready.length || !matchesToken(field("token"), previewToken(user.id, plan))) {
           throw new ImportError("The file or database changed. Preview it again before importing.");
@@ -145,10 +164,13 @@ export async function action({ request }: ActionFunctionArgs) {
         if (ready.some((row) => row.addRestriction) && field("confirmRestrictions") !== "on") {
           throw new ImportError("Confirm the identities and restrictions before importing.");
         }
+        if (ready.some((row) => row.certifications.length > 0) && field("confirmTraining") !== "on") {
+          throw new ImportError("Confirm the training records and certification mapping before importing.");
+        }
         return applyStudentImport(tx, plan, user.id);
       }, { isolationLevel: "Serializable", timeout: 20000 });
       return reply({ message: "Imported " + counts.students + " students, " + counts.notes +
-        " staff notes and " + counts.restrictions + " restrictions. Existing roster details were preserved." });
+        " staff notes, " + counts.restrictions + " restrictions and " + counts.certifications + " certification awards. Existing roster details and awards were preserved." });
     }
 
     const nsheId = field("nsheId");
@@ -208,6 +230,7 @@ const panel = "rounded border border-[#333] bg-[#1c1c1c] p-5 space-y-4";
 
 export default function StudentImport() {
   const data = useActionData<typeof action>();
+  const { certifications } = useLoaderData<typeof loader>();
   const busy = useNavigation().state !== "idle";
   const preview = data?.preview;
   const student = data?.student;
@@ -222,17 +245,32 @@ export default function StudentImport() {
         {data?.message ? <p role="status" className="rounded bg-gray-800 p-3">{data.message}</p> : null}
         <section className={panel}>
           <h2 className="text-lg font-semibold">Import student roster</h2>
-          <p className="text-sm text-gray-300">Save the roster as CSV. Required columns: First Name, Last Name, NSHE #. Rebel Mail is optional. For notes and restrictions use Staff Notes, Requires Review, Restriction Confirmed and Restriction Reason. Excel colors do not carry over; explicitly mark confirmed restrictions Yes. Training columns are not imported here.</p>
+          <p className="text-sm text-gray-300">Save the roster as CSV. Required columns: First Name, Last Name, NSHE #. Rebel Mail is optional. For notes and restrictions use Staff Notes, Requires Review, Restriction Confirmed and Restriction Reason. Excel colors do not carry over; explicitly mark confirmed restrictions Yes. Safety Walk Through (including the original Saftey spelling) and ME 130 can be mapped to existing certifications. Only positive training flags add awards.</p>
           <p className="text-sm text-gray-400">Preview first. Invalid and duplicate rows are skipped, not guessed. Existing student details and certifications are never overwritten.</p>
           <Form method="post" encType="multipart/form-data" className="space-y-4">
             <label className="block">CSV file
               <input className={input} type="file" name="csv" accept=".csv,text/csv" required />
             </label>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <label className="block">Safety Walk Through certification
+                <select className={input} name="safetyId" defaultValue={preview?.safetyId ?? ""}>
+                  <option value="">Do not import this training column</option>
+                  {certifications.map((cert) => <option key={cert.id} value={cert.id}>{cert.name}</option>)}
+                </select>
+              </label>
+              <label className="block">ME 130 certification
+                <select className={input} name="me130Id" defaultValue={preview?.me130Id ?? ""}>
+                  <option value="">Do not import this training column</option>
+                  {certifications.map((cert) => <option key={cert.id} value={cert.id}>{cert.name}</option>)}
+                </select>
+              </label>
+            </div>
+            <p className="text-xs text-gray-400">Choose only the certification that staff confirm corresponds to the training column. If it is missing, create it in the Certifications tab first. Existing awards are not revoked; new awards use the import date.</p>
             <button className={button} name="intent" value="preview" disabled={busy}>Preview CSV</button>
             {preview ? (
               <div className="space-y-4">
                 <input type="hidden" name="token" value={preview.token} />
-                <p className="font-semibold">{preview.count} ready to process — {preview.newStudents} new students, {preview.notes} notes, {preview.restrictions} restrictions</p>
+                <p className="font-semibold">{preview.count} ready to process — {preview.newStudents} new students, {preview.notes} notes, {preview.restrictions} restrictions, {preview.certifications} new certification awards</p>
                 <div className="max-h-80 overflow-auto">
                   <table className="w-full text-left text-sm">
                     <thead><tr><th className="p-2">CSV row</th><th className="p-2">Name</th><th className="p-2">NSHE</th><th className="p-2">Result</th></tr></thead>
@@ -244,6 +282,9 @@ export default function StudentImport() {
                     ))}</tbody>
                   </table>
                 </div>
+                {preview.certifications ? (
+                  <label className="block"><input type="checkbox" name="confirmTraining" /> I verified the training records and certification mappings.</label>
+                ) : null}
                 {preview.restrictions ? (
                   <label className="block"><input type="checkbox" name="confirmRestrictions" /> I verified the identities and confirmed restrictions.</label>
                 ) : null}
