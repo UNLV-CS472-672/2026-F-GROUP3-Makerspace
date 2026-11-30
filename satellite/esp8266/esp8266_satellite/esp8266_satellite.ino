@@ -149,9 +149,10 @@ void syncMachineStatus() {
       deserializeJson(doc, payload);
 
   if (error ||
-      !doc["id"].is<const char*>() ||
-      !doc["isActive"].is<bool>() ||
-      assignedMachineId != doc["id"].as<String>()) {
+    !doc["id"].is<const char*>() ||
+    !doc["isActive"].is<bool>() ||
+    !doc["checkedOut"].is<bool>() ||
+    assignedMachineId != doc["id"].as<String>()) {
     statusSynced = false;
     syncError = "invalid_response";
     http.end();
@@ -159,14 +160,13 @@ void syncMachineStatus() {
   }
 
   bool isActive = doc["isActive"].as<bool>();
+  bool checkedOut = doc["checkedOut"].as<bool>();
 
-  // Inactive machine = maintenance indication
+  // Website is the source of truth for machine status
   machineMaintenance = !isActive;
 
-  // Maintenance takes priority over checkout
-  if (machineMaintenance) {
-    machineCheckedOut = false;
-  }
+  // Maintenance always overrides checkout
+  machineCheckedOut = isActive && checkedOut;
 
   statusSynced = true;
   syncError = "";
@@ -177,6 +177,9 @@ void syncMachineStatus() {
 
   Serial.print("Active: ");
   Serial.println(isActive ? "YES" : "NO");
+
+  Serial.print("Checked out: ");
+  Serial.println(machineCheckedOut ? "YES" : "NO");
 
   http.end();
 }

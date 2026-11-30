@@ -16,15 +16,19 @@ model User {
   email String @unique
   roles String @default("staff")
 
+  /// Set when a super admin resets this account's password. The admin page
+  /// sends the person to /change-password until they choose their own.
+  mustChangePassword Boolean @default(false)
+
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
   password              Password?
   awardedCertifications StudentCertification[]
-  restrictionsCreated StudentRestriction[] @relation("RestrictionCreatedBy")
-  restrictionsRevoked StudentRestriction[] @relation("RestrictionRevokedBy")
-  loginLogs AdminLog[]
-  auditLogs AdminAuditLog[]
+  restrictionsCreated   StudentRestriction[]   @relation("RestrictionCreatedBy")
+  restrictionsRevoked   StudentRestriction[]   @relation("RestrictionRevokedBy")
+  loginLogs             AdminLog[]
+  auditLogs             AdminAuditLog[]
 }
 
 model Password {
@@ -54,8 +58,8 @@ model AllowedSignup {
 /// student's current physical card; it changes whenever a card is
 /// re-printed, so an admin simply overwrites it. 
 model Student {
-  id          String @id @default(cuid())
-  nsheId      String @unique
+  id          String  @id @default(cuid())
+  nsheId      String  @unique
   rebelCardId String? @unique
   name        String
   email       String? @unique
@@ -65,8 +69,9 @@ model Student {
 
   certifications StudentCertification[]
   accessLogs     AccessLog[]
-  restrictions  StudentRestriction[]
-  machineUsage MachineUsageLog[]
+  restrictions   StudentRestriction[]
+  machineUsage   MachineUsageLog[]
+  checkouts      MachineCheckout[]
   staffNote      StudentStaffNote?
 }
 
@@ -84,8 +89,8 @@ model Certification {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  students         StudentCertification[]
-  requiredBy       MachineRequirement[]
+  students   StudentCertification[]
+  requiredBy MachineRequirement[]
 }
 
 /// Join table: which students hold which certifications, and when.
@@ -109,9 +114,9 @@ model StudentCertification {
 // ─────────────────────────────────────────────────────────────
 
 model StudentRestriction {
-  id        String   @id @default(cuid())
+  id        String    @id @default(cuid())
   reason    String
-  createdAt DateTime @default(now())
+  createdAt DateTime  @default(now())
   expiresAt DateTime?
 
   // Set these when an administrator lifts the restriction.
@@ -157,7 +162,8 @@ model Machine {
   categoryId String
 
   requirements MachineRequirement[]
-  usageLogs MachineUsageLog[]
+  usageLogs    MachineUsageLog[]
+  checkouts    MachineCheckout[]
 
   @@index([categoryId])
 }
@@ -187,8 +193,8 @@ model AccessLog {
   success      Boolean
   scannedAt    DateTime @default(now())
 
-  student   Student? @relation(fields: [studentId], references: [id], onDelete: SetNull, onUpdate: Cascade)
-  studentId String?
+  student     Student? @relation(fields: [studentId], references: [id], onDelete: SetNull, onUpdate: Cascade)
+  studentId   String?
   studentName String?
 
   @@index([studentId, scannedAt])
@@ -235,6 +241,29 @@ model MachineUsageLog {
   @@index([machineId, startedAt])
   @@index([startedAt])
 }
+
+model RetentionPolicy {
+  id            String   @id
+  retentionDays Int      @default(30)
+  updatedAt     DateTime @updatedAt
+}
+/// Records when a student checks out and returns a machine.
+model MachineCheckout {
+  id String @id @default(cuid())
+
+  studentId String
+  machineId String
+
+  checkedOutAt DateTime  @default(now())
+  checkedInAt  DateTime?
+
+  student Student @relation(fields: [studentId], references: [id])
+  machine Machine @relation(fields: [machineId], references: [id])
+
+  @@index([studentId])
+  @@index([machineId])
+}
+
 /// Internal notes are deliberately separate from the public student record.
 model StudentStaffNote {
   studentId      String   @id

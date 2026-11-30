@@ -29,10 +29,21 @@ export async function loader({ request }: LoaderFunctionArgs) {
   if (!machine) {
     return json({ error: "Machine not found" }, { status: 404 });
   }
+  // Find any active checkout for this machine.
+const activeCheckout = await prisma.machineCheckout.findFirst({
+  where: {
+    machineId: machine.id,
+    checkedInAt: null,
+  },
+  select: {
+    id: true,
+  },
+});
 
   return json({
-    id: machine.id,
-    name: machine.name,
-    isActive: machine.isActive,
-  });
+  id: machine.id,
+  name: machine.name,
+  isActive: machine.isActive,
+  checkedOut: activeCheckout !== null,
+});
 }

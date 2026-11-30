@@ -1,8 +1,15 @@
-import type { LoaderFunctionArgs, MetaFunction } from "@remix-run/node";
-import { Link, useLoaderData } from "@remix-run/react";
+import {
+  json,
+  redirect,
+  type ActionFunctionArgs,
+  type LoaderFunctionArgs,
+  type MetaFunction,
+} from "@remix-run/node";
+import { Form, Link, useLoaderData } from "@remix-run/react";
 import type { ReactNode } from "react";
 
 import { prisma } from "~/db.server";
+import { getUser } from "~/session.server";
 
 export type CategoryIconType =
   | "printing"
@@ -138,6 +145,145 @@ export const meta: MetaFunction<typeof loader> = ({ data }) => [
   },
 ];
 
+
+export async function action({ request, params }: ActionFunctionArgs) {
+  // Only authenticated staff members may manage machine checkout.
+  const user = await getUser(request);
+
+  if (!user) {
+    const path = new URL(request.url).pathname;
+    throw redirect(`/login?redirectTo=${encodeURIComponent(path)}`);
+  }
+
+  const roles = (user.roles ?? "")
+    .split(",")
+    .map((role) => role.trim().toLowerCase());
+
+  if (!roles.some((role) =>
+    ["staff", "admin", "super admin"].includes(role)
+  )) {
+    throw new Response("Forbidden", { status: 403 });
+  }
+
+  if (user.mustChangePassword) {
+    throw redirect("/change-password");
+  }
+
+  const formData = await request.formData();
+  const intent = formData.get("intent");
+  const machineId = formData.get("machineId");
+  const nsheId = params.nsheId;
+
+  if (
+    (intent !== "checkout" && intent !== "checkin") ||
+    typeof machineId !== "string" ||
+    !machineId ||
+    !nsheId
+  ) {
+    return json({ error: "Invalid request" }, { status: 400 });
+  }
+
+  const student = await prisma.student.findUnique({
+    where: { nsheId },
+    include: {
+      staffNote: { select: { requiresReview: true } },
+      restrictions: {
+        where: {
+          revokedAt: null,
+          OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }],
+        },
+        select: { id: true },
+        take: 1,
+      },
+      certifications: true,
+    },
+  });
+
+  if (!student) {
+    return json({ error: "Student not found" }, { status: 404 });
+  }
+
+  const machine = await prisma.machine.findUnique({
+    where: { id: machineId },
+    include: {
+      requirements: true,
+    },
+  });
+
+  if (!machine) {
+    return json({ error: "Machine not found" }, { status: 404 });
+  }
+
+  if (intent === "checkout") {
+    if (student.staffNote?.requiresReview || student.restrictions?.length) {
+      return json({ error: "Access restricted or pending staff review" }, { status: 403 });
+    }
+    if (!machine.isActive) {
+      return json(
+        { error: "Machine is out of service" },
+        { status: 409 },
+      );
+    }
+
+    // Verify eligibility again on the server.
+    const studentCertifications = new Set(
+      student.certifications.map((c) => c.certificationId),
+    );
+
+    const eligible = machine.requirements.every((r) =>
+      studentCertifications.has(r.certificationId),
+    );
+
+    if (!eligible) {
+      return json(
+        { error: "Student is not certified for this machine" },
+        { status: 403 },
+      );
+    }
+
+    try {
+      await prisma.machineCheckout.create({
+        data: {
+          studentId: student.id,
+          machineId: machine.id,
+        },
+      });
+    } catch (error) {
+      // The database's partial unique index prevents two
+      // active checkouts of the same machine.
+      console.error("Machine checkout failed:", error);
+
+      return json(
+        { error: "Machine is already checked out or checkout failed" },
+        { status: 409 },
+      );
+    }
+  }
+
+  if (intent === "checkin") {
+    // Only check in a machine assigned to this student.
+    const result = await prisma.machineCheckout.updateMany({
+      where: {
+        studentId: student.id,
+        machineId: machine.id,
+        checkedInAt: null,
+      },
+      data: {
+        checkedInAt: new Date(),
+      },
+    });
+
+    if (result.count === 0) {
+      return json(
+        { error: "No active checkout found for this student" },
+        { status: 404 },
+      );
+    }
+  }
+
+  return redirect(`/results/${encodeURIComponent(nsheId)}`);
+}
+
 export async function loader({ params }: LoaderFunctionArgs) {
   const { nsheId } = params;
   if (!nsheId) {
@@ -149,7 +295,10 @@ export async function loader({ params }: LoaderFunctionArgs) {
     include: {
       staffNote: { select: { requiresReview: true } },
       restrictions: {
-        where: { revokedAt: null, OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }] },
+        where: {
+          revokedAt: null,
+          OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }],
+        },
         select: { id: true },
         take: 1,
       },
@@ -164,13 +313,9 @@ export async function loader({ params }: LoaderFunctionArgs) {
     return { error: "NSHE Id not found linked to a student" };
   }
 
-  // Restrictions and review holds override certifications, including machines with no requirements.
-  // Do not return private staff notes or restriction reasons on the public kiosk.
-  if (student.staffNote?.requiresReview || student.restrictions?.length) {
-    return { error: "Access is restricted or requires staff review. Please see Makerspace staff." };
-  }
+  const accessRestricted = Boolean(student.staffNote?.requiresReview || student.restrictions?.length);
 
-  const [machines, certificationCatalog] = await Promise.all([
+  const [machines, certificationCatalog, activeCheckouts] = await Promise.all([
     prisma.machine.findMany({
       where: { isActive: true },
       include: {
@@ -179,8 +324,19 @@ export async function loader({ params }: LoaderFunctionArgs) {
       },
       orderBy: [{ category: { sortOrder: "asc" } }, { name: "asc" }],
     }),
-    prisma.certification.findMany({ orderBy: { name: "asc" } }),
-  ]);
+    prisma.certification.findMany({
+      orderBy: { name: "asc" },
+    }),
+    prisma.machineCheckout.findMany({
+      where: {
+        checkedInAt: null,
+      },
+      select: {
+      machineId: true,
+      studentId: true,
+      },
+    }),
+    ]);
 
   const derivedCertifications = [
     ...student.certifications.map(({ certification }) => certification),
@@ -203,12 +359,19 @@ export async function loader({ params }: LoaderFunctionArgs) {
     student.certifications.map(({ certification }) => certification.name),
   );
   const useAbleMachines = machines.filter((machine) =>
-    machine.requirements.every(({ certification }) =>
+    !accessRestricted && machine.requirements.every(({ certification }) =>
       studentCertificationNames.has(certification.name),
     ),
   );
 
-  return { student, machines, allCertifications, useAbleMachines };
+  return {
+    student,
+    machines,
+    allCertifications,
+    useAbleMachines,
+    activeCheckouts,
+    accessRestricted,
+  };
 }
 
 function formatCompletionDate(date: string | Date) {
@@ -245,12 +408,12 @@ export default function Results() {
     );
   }
 
-  const { student, machines, allCertifications } = loaderData;
+  const { student, machines, allCertifications, activeCheckouts, accessRestricted } = loaderData;
   const studentCertificationIds = new Set(
     student.certifications.map(({ certificationId }) => certificationId),
   );
   const hasAccess = (machine: (typeof machines)[number]) =>
-    machine.requirements.every(({ certificationId }) =>
+    !accessRestricted && machine.requirements.every(({ certificationId }) =>
       studentCertificationIds.has(certificationId),
     );
   const totalAccessible = machines.filter(hasAccess).length;
@@ -353,6 +516,11 @@ export default function Results() {
         </div>
       </section>
 
+      {accessRestricted ? (
+        <div role="alert" className="mx-auto mt-5 max-w-6xl rounded-sm border border-[#b10202] bg-[#251515] p-4 text-white">
+          Access is restricted or requires staff review. Please see Makerspace staff. Equipment already checked out may be returned.
+        </div>
+      ) : null}
       <main className="mx-auto grid max-w-6xl grid-cols-1 gap-8 px-5 py-8 sm:px-8 sm:py-10 lg:grid-cols-3">
         <section
           className="lg:col-span-1"
@@ -452,6 +620,14 @@ export default function Results() {
                   <ul className="divide-y divide-[#292929]">
                     {category.machines.map((machine) => {
                       const access = hasAccess(machine);
+                      const activeCheckout = activeCheckouts.find(
+                        (checkout) => checkout.machineId === machine.id,
+                      );
+
+                      const checkedOutByStudent =
+                        activeCheckout?.studentId === student.id;
+
+                      const machineAvailable = !activeCheckout;
                       const missingRequirements = machine.requirements.filter(
                         ({ certificationId }) =>
                           !studentCertificationIds.has(certificationId),
@@ -491,6 +667,28 @@ export default function Results() {
                           >
                             {access ? "Authorized" : "Locked"}
                           </span>
+
+                            {(checkedOutByStudent || (access && machineAvailable)) ? (
+                              <Form method="post">
+                                <input type="hidden" name="machineId" value={machine.id} />
+                                <input
+                                  type="hidden"
+                                  name="intent"
+                                  value={checkedOutByStudent ? "checkin" : "checkout"}
+                                />
+                                <button
+                                  type="submit"
+                                  className="rounded-sm bg-[#b10202] px-3 py-2 text-xs font-semibold uppercase tracking-wide text-white hover:bg-[#d01818]"
+                                >
+                                  {checkedOutByStudent ? "Check In" : "Check Out"}
+                                </button>
+                              </Form>
+                            ) : activeCheckout ? (
+                              <span className="text-xs font-semibold text-amber-400">
+                                In Use
+                              </span>
+                            ) : null}
+
                         </li>
                       );
                     })}

@@ -6,6 +6,7 @@ const db = vi.hoisted(() => ({
   student: { findUnique: vi.fn() },
   machine: { findMany: vi.fn() },
   certification: { findMany: vi.fn() },
+  machineCheckout: { findMany: vi.fn() },
 }));
 vi.mock("~/db.server", () => ({ prisma: db }));
 
@@ -24,11 +25,16 @@ describe("results loader", () => {
     db.student.findUnique.mockReset();
     db.machine.findMany.mockReset();
     db.certification.findMany.mockReset();
+    db.machineCheckout.findMany.mockReset();
+
     db.certification.findMany.mockResolvedValue([]);
+    db.machineCheckout.findMany.mockResolvedValue([]);
+
     db.student.findUnique.mockResolvedValue({
       name: "Maria Sanchez",
       certifications: [laserSafety],
     });
+
     db.machine.findMany.mockResolvedValue([]);
   });
 
@@ -63,26 +69,37 @@ describe("results loader", () => {
     });
   });
 
-  it("withholds all machine eligibility for an active restriction", async () => {
+  it("does not offer any machines for an active restriction", async () => {
     db.student.findUnique.mockResolvedValue({
-      name: "Test Student", certifications: [laserSafety],
-      restrictions: [{ id: "restriction-1" }], staffNote: null,
+      name: "Test Student",
+      certifications: [laserSafety],
+      restrictions: [{ id: "restriction-1" }],
+      staffNote: null,
     });
-    expect(await run("2001234567")).toEqual({
-      error: "Access is restricted or requires staff review. Please see Makerspace staff.",
+    db.machine.findMany.mockResolvedValue([
+      { id: "m1", name: "Laser", requirements: [laserSafety] },
+      { id: "m2", name: "Open bench", requirements: [] },
+    ]);
+    expect(await run("2001234567")).toMatchObject({
+      accessRestricted: true,
+      useAbleMachines: [],
     });
-    expect(db.machine.findMany).not.toHaveBeenCalled();
   });
 
-  it("withholds eligibility for a staff review hold without exposing notes", async () => {
+  it("does not offer any machines for a staff review hold", async () => {
     db.student.findUnique.mockResolvedValue({
-      name: "Test Student", certifications: [laserSafety],
-      restrictions: [], staffNote: { requiresReview: true },
+      name: "Test Student",
+      certifications: [laserSafety],
+      restrictions: [],
+      staffNote: { requiresReview: true },
     });
-    expect(await run("2001234567")).toEqual({
-      error: "Access is restricted or requires staff review. Please see Makerspace staff.",
+    db.machine.findMany.mockResolvedValue([
+      { id: "m1", name: "Open bench", requirements: [] },
+    ]);
+    expect(await run("2001234567")).toMatchObject({
+      accessRestricted: true,
+      useAbleMachines: [],
     });
-    expect(db.machine.findMany).not.toHaveBeenCalled();
   });
 
   it("reports an unknown NSHE ID", async () => {
