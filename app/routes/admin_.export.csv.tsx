@@ -7,7 +7,10 @@ const EXPORT_ROLES = ["admin", "super admin"];
 const MAX_DAYS = 366;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-type DateRange = { gte: Date; lt: Date };
+interface DateRange {
+  gte: Date;
+  lt: Date;
+}
 
 const SOURCES = {
   access: {
