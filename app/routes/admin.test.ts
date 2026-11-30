@@ -45,6 +45,7 @@ const db = vi.hoisted(() => ({
   },
   machineRequirement: { create: vi.fn() },
   studentCertification: { create: vi.fn(), delete: vi.fn() },
+  adminAuditLog: { create: vi.fn() },
   $transaction: vi.fn(),
 }));
 vi.mock("~/db.server", () => ({ prisma: db }));
