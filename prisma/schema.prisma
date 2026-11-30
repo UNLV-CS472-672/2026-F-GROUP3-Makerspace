@@ -145,9 +145,9 @@ model Machine {
   categoryId String
 
   requirements MachineRequirement[]
+  usageLogs MachineUsageLog[]
 
   @@index([categoryId])
-  usageLogs MachineUsageLog[]
 }
 
 /// Join table: certifications required to use a machine.
@@ -182,6 +182,7 @@ model AccessLog {
   @@index([studentId, scannedAt])
   @@index([scannedAt])
 }
+
 model AdminLog {
   id       String   @id @default(cuid())
   email    String
@@ -193,6 +194,7 @@ model AdminLog {
 
   @@index([loggedAt])
 }
+
 model AdminAuditLog {
   id         String   @id @default(cuid())
   action     String

@@ -1157,7 +1157,7 @@ function StudentEditPanel({
             name="editStudentEmail"
             label="Email"
             placeholder="j.smith@unlv.nevada.edu"
-            defaultValue={row.email}
+            defaultValue={row.email ?? ""}
             error={errors.editStudentEmail}
           />
 
@@ -1433,7 +1433,7 @@ export default function AdminPage() {
     !query || values.some((value) => value.toLowerCase().includes(query));
 
   const filteredStudents = loaderData.students.filter((s) =>
-    matches([s.name, s.nshe, s.rebel, s.email]),
+    matches([s.name, s.nshe, s.rebel, s.email ?? ""]),
   );
   const filteredMachines = loaderData.machines.filter((m) =>
     matches([m.name, m.category, ...m.requires]),
