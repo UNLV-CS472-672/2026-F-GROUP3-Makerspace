@@ -1915,6 +1915,12 @@ export default function AdminPage() {
               ← STUDENT SCANNER
             </Link>
             <Link
+              to="/admin/export"
+              className="text-sm font-semibold transition-opacity hover:opacity-80"
+            >
+              EXPORT LOGS
+            </Link>
+            <Link
               to="/change-password"
               className="text-sm font-semibold transition-opacity hover:opacity-80"
             >
