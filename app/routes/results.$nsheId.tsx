@@ -147,6 +147,12 @@ export async function loader({ params }: LoaderFunctionArgs) {
   const student = await prisma.student.findUnique({
     where: { nsheId },
     include: {
+      staffNote: { select: { requiresReview: true } },
+      restrictions: {
+        where: { revokedAt: null, OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }] },
+        select: { id: true },
+        take: 1,
+      },
       certifications: {
         include: { certification: true },
         orderBy: { completedAt: "desc" },
@@ -156,6 +162,12 @@ export async function loader({ params }: LoaderFunctionArgs) {
 
   if (!student) {
     return { error: "NSHE Id not found linked to a student" };
+  }
+
+  // Restrictions and review holds override certifications, including machines with no requirements.
+  // Do not return private staff notes or restriction reasons on the public kiosk.
+  if (student.staffNote?.requiresReview || student.restrictions?.length) {
+    return { error: "Access is restricted or requires staff review. Please see Makerspace staff." };
   }
 
   const [machines, certificationCatalog] = await Promise.all([
