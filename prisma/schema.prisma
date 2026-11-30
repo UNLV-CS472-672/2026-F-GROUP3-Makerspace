@@ -24,6 +24,7 @@ model User {
   restrictionsCreated StudentRestriction[] @relation("RestrictionCreatedBy")
   restrictionsRevoked StudentRestriction[] @relation("RestrictionRevokedBy")
   loginLogs AdminLog[]
+  auditLogs AdminAuditLog[]
 }
 
 model Password {
@@ -54,6 +55,7 @@ model Student {
   certifications StudentCertification[]
   accessLogs     AccessLog[]
   restrictions  StudentRestriction[]
+  machineUsage MachineUsageLog[]
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -145,6 +147,7 @@ model Machine {
   requirements MachineRequirement[]
 
   @@index([categoryId])
+  usageLogs MachineUsageLog[]
 }
 
 /// Join table: certifications required to use a machine.
@@ -189,4 +192,32 @@ model AdminLog {
   userId String?
 
   @@index([loggedAt])
+}
+model AdminAuditLog {
+  id         String   @id @default(cuid())
+  action     String
+  entityType String
+  entityId   String?
+  details    String?
+  occurredAt DateTime @default(now())
+
+  actor   User?   @relation(fields: [actorId], references: [id], onDelete: SetNull)
+  actorId String?
+
+  @@index([occurredAt])
+}
+
+model MachineUsageLog {
+  id        String    @id @default(cuid())
+  startedAt DateTime  @default(now())
+  endedAt   DateTime?
+
+  machine   Machine @relation(fields: [machineId], references: [id], onDelete: Cascade)
+  machineId String
+
+  student   Student? @relation(fields: [studentId], references: [id], onDelete: SetNull)
+  studentId String?
+
+  @@index([machineId, startedAt])
+  @@index([startedAt])
 }
