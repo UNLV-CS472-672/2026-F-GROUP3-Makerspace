@@ -165,6 +165,10 @@ export async function action({ request, params }: ActionFunctionArgs) {
     throw new Response("Forbidden", { status: 403 });
   }
 
+  if (user.mustChangePassword) {
+    throw redirect("/change-password");
+  }
+
   const formData = await request.formData();
   const intent = formData.get("intent");
   const machineId = formData.get("machineId");
@@ -182,6 +186,15 @@ export async function action({ request, params }: ActionFunctionArgs) {
   const student = await prisma.student.findUnique({
     where: { nsheId },
     include: {
+      staffNote: { select: { requiresReview: true } },
+      restrictions: {
+        where: {
+          revokedAt: null,
+          OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }],
+        },
+        select: { id: true },
+        take: 1,
+      },
       certifications: true,
     },
   });
@@ -202,6 +215,9 @@ export async function action({ request, params }: ActionFunctionArgs) {
   }
 
   if (intent === "checkout") {
+    if (student.staffNote?.requiresReview || student.restrictions?.length) {
+      return json({ error: "Access restricted or pending staff review" }, { status: 403 });
+    }
     if (!machine.isActive) {
       return json(
         { error: "Machine is out of service" },
@@ -277,6 +293,15 @@ export async function loader({ params }: LoaderFunctionArgs) {
   const student = await prisma.student.findUnique({
     where: { nsheId },
     include: {
+      staffNote: { select: { requiresReview: true } },
+      restrictions: {
+        where: {
+          revokedAt: null,
+          OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }],
+        },
+        select: { id: true },
+        take: 1,
+      },
       certifications: {
         include: { certification: true },
         orderBy: { completedAt: "desc" },
@@ -287,6 +312,8 @@ export async function loader({ params }: LoaderFunctionArgs) {
   if (!student) {
     return { error: "NSHE Id not found linked to a student" };
   }
+
+  const accessRestricted = Boolean(student.staffNote?.requiresReview || student.restrictions?.length);
 
   const [machines, certificationCatalog, activeCheckouts] = await Promise.all([
     prisma.machine.findMany({
@@ -332,7 +359,7 @@ export async function loader({ params }: LoaderFunctionArgs) {
     student.certifications.map(({ certification }) => certification.name),
   );
   const useAbleMachines = machines.filter((machine) =>
-    machine.requirements.every(({ certification }) =>
+    !accessRestricted && machine.requirements.every(({ certification }) =>
       studentCertificationNames.has(certification.name),
     ),
   );
@@ -343,6 +370,7 @@ export async function loader({ params }: LoaderFunctionArgs) {
     allCertifications,
     useAbleMachines,
     activeCheckouts,
+    accessRestricted,
   };
 }
 
@@ -380,12 +408,12 @@ export default function Results() {
     );
   }
 
-  const { student, machines, allCertifications, activeCheckouts } = loaderData;
+  const { student, machines, allCertifications, activeCheckouts, accessRestricted } = loaderData;
   const studentCertificationIds = new Set(
     student.certifications.map(({ certificationId }) => certificationId),
   );
   const hasAccess = (machine: (typeof machines)[number]) =>
-    machine.requirements.every(({ certificationId }) =>
+    !accessRestricted && machine.requirements.every(({ certificationId }) =>
       studentCertificationIds.has(certificationId),
     );
   const totalAccessible = machines.filter(hasAccess).length;
@@ -488,6 +516,11 @@ export default function Results() {
         </div>
       </section>
 
+      {accessRestricted ? (
+        <div role="alert" className="mx-auto mt-5 max-w-6xl rounded-sm border border-[#b10202] bg-[#251515] p-4 text-white">
+          Access is restricted or requires staff review. Please see Makerspace staff. Equipment already checked out may be returned.
+        </div>
+      ) : null}
       <main className="mx-auto grid max-w-6xl grid-cols-1 gap-8 px-5 py-8 sm:px-8 sm:py-10 lg:grid-cols-3">
         <section
           className="lg:col-span-1"
@@ -635,7 +668,7 @@ export default function Results() {
                             {access ? "Authorized" : "Locked"}
                           </span>
 
-                            {access && (machineAvailable || checkedOutByStudent) ? (
+                            {(checkedOutByStudent || (access && machineAvailable)) ? (
                               <Form method="post">
                                 <input type="hidden" name="machineId" value={machine.id} />
                                 <input

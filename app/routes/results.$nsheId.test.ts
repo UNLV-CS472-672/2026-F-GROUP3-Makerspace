@@ -69,6 +69,39 @@ describe("results loader", () => {
     });
   });
 
+  it("does not offer any machines for an active restriction", async () => {
+    db.student.findUnique.mockResolvedValue({
+      name: "Test Student",
+      certifications: [laserSafety],
+      restrictions: [{ id: "restriction-1" }],
+      staffNote: null,
+    });
+    db.machine.findMany.mockResolvedValue([
+      { id: "m1", name: "Laser", requirements: [laserSafety] },
+      { id: "m2", name: "Open bench", requirements: [] },
+    ]);
+    expect(await run("2001234567")).toMatchObject({
+      accessRestricted: true,
+      useAbleMachines: [],
+    });
+  });
+
+  it("does not offer any machines for a staff review hold", async () => {
+    db.student.findUnique.mockResolvedValue({
+      name: "Test Student",
+      certifications: [laserSafety],
+      restrictions: [],
+      staffNote: { requiresReview: true },
+    });
+    db.machine.findMany.mockResolvedValue([
+      { id: "m1", name: "Open bench", requirements: [] },
+    ]);
+    expect(await run("2001234567")).toMatchObject({
+      accessRestricted: true,
+      useAbleMachines: [],
+    });
+  });
+
   it("reports an unknown NSHE ID", async () => {
     db.student.findUnique.mockResolvedValue(null);
 

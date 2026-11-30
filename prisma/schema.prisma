@@ -72,6 +72,7 @@ model Student {
   restrictions   StudentRestriction[]
   machineUsage   MachineUsageLog[]
   checkouts      MachineCheckout[]
+  staffNote      StudentStaffNote?
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -261,4 +262,13 @@ model MachineCheckout {
 
   @@index([studentId])
   @@index([machineId])
+}
+
+/// Internal notes are deliberately separate from the public student record.
+model StudentStaffNote {
+  studentId      String   @id
+  note           String
+  requiresReview Boolean  @default(false)
+  updatedAt      DateTime @updatedAt
+  student        Student  @relation(fields: [studentId], references: [id], onDelete: Cascade, onUpdate: Cascade)
 }
