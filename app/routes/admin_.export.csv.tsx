@@ -1,4 +1,5 @@
 import type { LoaderFunctionArgs } from "@remix-run/node";
+import { redirect } from "@remix-run/node";
 
 import { prisma } from "~/db.server";
 import { getUser } from "~/session.server";
@@ -78,6 +79,11 @@ export async function loader({ request }: LoaderFunctionArgs) {
     .map((role) => role.trim().toLowerCase());
   if (!user || !roles.some((role) => EXPORT_ROLES.includes(role))) {
     throw new Response("Forbidden", { status: 403 });
+  }
+  // A super admin reset this password for them, so it is not private. Nothing
+  // here works until they choose their own.
+  if (user.mustChangePassword) {
+    throw redirect("/change-password?redirectTo=%2Fadmin%2Fexport");
   }
 
   const url = new URL(request.url);

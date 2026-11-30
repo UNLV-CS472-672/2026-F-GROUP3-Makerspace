@@ -16,6 +16,10 @@ model User {
   email String @unique
   roles String @default("staff")
 
+  /// Set when a super admin resets this account's password. The admin page
+  /// sends the person to /change-password until they choose their own.
+  mustChangePassword Boolean @default(false)
+
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 

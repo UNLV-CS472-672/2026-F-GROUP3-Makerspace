@@ -45,7 +45,12 @@ const db = vi.hoisted(() => ({
   },
   machineRequirement: { create: vi.fn() },
   studentCertification: { create: vi.fn(), delete: vi.fn() },
-  user: { findMany: vi.fn(), findUnique: vi.fn(), update: vi.fn() },
+  user: {
+    findMany: vi.fn(),
+    findUnique: vi.fn(),
+    update: vi.fn(),
+    delete: vi.fn(),
+  },
   allowedSignup: { findMany: vi.fn(), create: vi.fn(), delete: vi.fn() },
   adminAuditLog: { create: vi.fn() },
   $transaction: vi.fn(),
@@ -58,6 +63,7 @@ interface MockUser {
   id: string;
   email: string;
   roles: string;
+  mustChangePassword: boolean;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -66,6 +72,7 @@ const makeUser = (overrides: Partial<MockUser> = {}): MockUser => ({
   id: "user-1",
   email: "test@example.com",
   roles: "",
+  mustChangePassword: false,
   createdAt: new Date(),
   updatedAt: new Date(),
   ...overrides,
@@ -87,6 +94,7 @@ const allWrites = [
   db.studentCertification.create,
   db.studentCertification.delete,
   db.user.update,
+  db.user.delete,
   db.allowedSignup.create,
   db.allowedSignup.delete,
 ];
@@ -138,6 +146,7 @@ beforeEach(() => {
   // No existing account unless a test says so.
   db.user.findUnique.mockResolvedValue(null);
   db.user.update.mockResolvedValue({});
+  db.user.delete.mockResolvedValue({});
   db.allowedSignup.findMany.mockResolvedValue([]);
   db.allowedSignup.create.mockResolvedValue({});
   db.allowedSignup.delete.mockResolvedValue({});
@@ -447,6 +456,16 @@ describe("admin loader", () => {
   });
 });
 
+interface UpdateCall {
+  where: { id: string };
+  data: {
+    mustChangePassword: boolean;
+    password: {
+      upsert: { create: { hash: string }; update: { hash: string } };
+    };
+  };
+}
+
 describe("admin action", () => {
   interface ActionBody {
     ok: string | null;
@@ -545,6 +564,12 @@ describe("admin action", () => {
     },
     "remove-invite": { intent: "remove-invite", id: "inv1" },
     "set-role": { intent: "set-role", userId: "user-9", role: "admin" },
+    "remove-account": { intent: "remove-account", userId: "user-9" },
+    "reset-password": {
+      intent: "reset-password",
+      userId: "user-9",
+      newPassword: "Temporary-pass-123",
+    },
   };
 
   describe("access control", () => {
@@ -1491,7 +1516,13 @@ describe("admin action", () => {
           makeUser({ id: "boss-1", email: "boss@example.com", roles }),
         );
 
-    const accountIntents = ["invite-signup", "remove-invite", "set-role"];
+    const accountIntents = [
+      "invite-signup",
+      "remove-invite",
+      "set-role",
+      "remove-account",
+      "reset-password",
+    ];
 
     describe.each(["staff", "admin"])("as %s", (role) => {
       it.each(accountIntents)("forbids %s", async (intent) => {
@@ -1787,6 +1818,238 @@ describe("admin action", () => {
         await expect(run(forms["set-role"])).rejects.toThrow("db down");
       });
     });
+
+    describe("deleting an account", () => {
+      beforeEach(() => {
+        // The acting user, re-read inside the transaction.
+        db.user.findUnique.mockResolvedValue({ roles: "super admin" });
+      });
+
+      it("deletes the account", async () => {
+        asRole("super admin");
+        const res = await run(forms["remove-account"]);
+
+        expect(await bodyOf(res)).toMatchObject({ ok: "remove-account" });
+        expect(db.user.delete).toHaveBeenCalledWith({
+          where: { id: "user-9" },
+        });
+      });
+
+      it("deletes in a serializable transaction that re-checks the actor", async () => {
+        asRole("super admin");
+        await run(forms["remove-account"]);
+
+        expect(db.$transaction).toHaveBeenCalledWith(expect.any(Function), {
+          isolationLevel: "Serializable",
+        });
+        expect(db.user.findUnique).toHaveBeenCalledWith({
+          where: { id: "boss-1" },
+          select: { roles: true },
+        });
+      });
+
+      it("does not let a super admin delete their own account", async () => {
+        asRole("super admin");
+        const res = await run({ intent: "remove-account", userId: "boss-1" });
+
+        expect(res.status).toBe(400);
+        expect(await bodyOf(res)).toMatchObject({
+          target: "boss-1",
+          errors: { account: expect.stringMatching(/own account/) },
+        });
+        expect(db.user.delete).not.toHaveBeenCalled();
+      });
+
+      it("rejects a request without an account", async () => {
+        asRole("super admin");
+        const res = await run({ intent: "remove-account", userId: "" });
+
+        expect(res.status).toBe(400);
+        expect((await bodyOf(res)).errors).toHaveProperty("account");
+        expect(db.user.delete).not.toHaveBeenCalled();
+      });
+
+      it.each([[null], [{ roles: "admin" }], [{ roles: "staff" }]])(
+        "deletes nothing if the actor is no longer a super admin: %j",
+        async (actor) => {
+          asRole("super admin");
+          db.user.findUnique.mockResolvedValue(actor);
+          const res = await run(forms["remove-account"]);
+
+          expect(res.status).toBe(400);
+          expect(await bodyOf(res)).toMatchObject({
+            target: "user-9",
+            errors: { account: expect.stringMatching(/Nothing was saved/) },
+          });
+          expect(db.user.delete).not.toHaveBeenCalled();
+        },
+      );
+
+      it("treats an account that is already gone as deleted", async () => {
+        asRole("super admin");
+        db.user.delete.mockRejectedValue({ code: "P2025" });
+        const res = await run(forms["remove-account"]);
+
+        expect(res.status).toBe(200);
+        expect(await bodyOf(res)).toMatchObject({ ok: "remove-account" });
+      });
+
+      it("asks the user to retry when two deletions conflict", async () => {
+        asRole("super admin");
+        db.$transaction.mockRejectedValue({ code: "P2034" });
+        const res = await run(forms["remove-account"]);
+
+        expect(res.status).toBe(400);
+        expect(await bodyOf(res)).toMatchObject({
+          target: "user-9",
+          errors: { account: expect.stringMatching(/Nothing was deleted/) },
+        });
+      });
+
+      it("rethrows unexpected database errors", async () => {
+        asRole("super admin");
+        db.user.delete.mockRejectedValue(new Error("db down"));
+
+        await expect(run(forms["remove-account"])).rejects.toThrow("db down");
+      });
+    });
+
+    describe("audit log for account deletion and password reset", () => {
+      beforeEach(() => {
+        db.user.findUnique.mockResolvedValue({ roles: "super admin" });
+      });
+
+      it("logs a deleted account", async () => {
+        asRole("super admin");
+        await run(forms["remove-account"]);
+
+        expect(db.adminAuditLog.create).toHaveBeenCalledWith({
+          data: {
+            actorId: "boss-1",
+            action: "remove-account",
+            entityType: "account",
+            entityId: "user-9",
+            details: null,
+          },
+        });
+      });
+
+      it("logs a password reset but never the password", async () => {
+        asRole("super admin");
+        await run(forms["reset-password"]);
+
+        expect(db.adminAuditLog.create).toHaveBeenCalledTimes(1);
+        const entry = db.adminAuditLog.create.mock.calls[0][0];
+        expect(entry.data).toMatchObject({
+          action: "reset-password",
+          entityType: "account",
+          entityId: "user-9",
+        });
+        expect(JSON.stringify(entry)).not.toContain("Temporary-pass-123");
+      });
+
+      it("logs nothing when the reset is rejected", async () => {
+        asRole("super admin");
+        await run({ ...forms["reset-password"], newPassword: "short" });
+
+        expect(db.adminAuditLog.create).not.toHaveBeenCalled();
+      });
+    });
+
+    describe("resetting a password", () => {
+      it("stores a hash of the new password, never the password itself", async () => {
+        asRole("super admin");
+        const res = await run(forms["reset-password"]);
+
+        expect(await bodyOf(res)).toMatchObject({ ok: "reset-password" });
+        expect(db.user.update).toHaveBeenCalledTimes(1);
+        const call = db.user.update.mock.calls[0][0] as UpdateCall;
+        expect(call.where).toEqual({ id: "user-9" });
+        expect(call.data.password.upsert.update.hash).toMatch(/^\$2[aby]\$/);
+        expect(JSON.stringify(call)).not.toContain("Temporary-pass-123");
+      });
+
+      it("makes the person choose their own password next", async () => {
+        asRole("super admin");
+        await run(forms["reset-password"]);
+
+        const call = db.user.update.mock.calls[0][0] as UpdateCall;
+        expect(call.data.mustChangePassword).toBe(true);
+      });
+
+      it("does not force a super admin to change a password they chose for themselves", async () => {
+        asRole("super admin");
+        await run({ ...forms["reset-password"], userId: "boss-1" });
+
+        const call = db.user.update.mock.calls[0][0] as UpdateCall;
+        expect(call.where).toEqual({ id: "boss-1" });
+        expect(call.data.mustChangePassword).toBe(false);
+      });
+
+      it("keeps spaces in the password as typed", async () => {
+        asRole("super admin");
+        const res = await run({
+          ...forms["reset-password"],
+          newPassword: "  spaced out pass 1  ",
+        });
+
+        expect(await bodyOf(res)).toMatchObject({ ok: "reset-password" });
+        const bcrypt = await import("bcryptjs");
+        const call = db.user.update.mock.calls[0][0] as UpdateCall;
+        expect(
+          await bcrypt.compare(
+            "  spaced out pass 1  ",
+            call.data.password.upsert.update.hash,
+          ),
+        ).toBe(true);
+      });
+
+      it.each([
+        ["", /at least 10/],
+        ["short1", /at least 10/],
+        ["onlyletterspassword", /letter and one number/],
+        ["1234567890123", /letter and one number/],
+        [`${"a".repeat(80)}1`, /too long/],
+      ])("rejects the weak password %j", async (newPassword, message) => {
+        asRole("super admin");
+        const res = await run({ ...forms["reset-password"], newPassword });
+
+        expect(res.status).toBe(400);
+        expect(await bodyOf(res)).toMatchObject({
+          target: "user-9",
+          errors: { password: expect.stringMatching(message) },
+        });
+        expect(db.user.update).not.toHaveBeenCalled();
+      });
+
+      it("rejects a request without an account", async () => {
+        asRole("super admin");
+        const res = await run({ ...forms["reset-password"], userId: "" });
+
+        expect(res.status).toBe(400);
+        expect((await bodyOf(res)).errors).toHaveProperty("account");
+        expect(db.user.update).not.toHaveBeenCalled();
+      });
+
+      it("reports an account that no longer exists", async () => {
+        asRole("super admin");
+        db.user.update.mockRejectedValue({ code: "P2025" });
+        const res = await run(forms["reset-password"]);
+
+        expect(res.status).toBe(400);
+        expect(await bodyOf(res)).toMatchObject({
+          target: "user-9",
+          errors: { account: expect.stringMatching(/no longer exists/) },
+        });
+      });
+
+      it("rethrows unexpected database errors", async () => {
+        asRole("super admin");
+        db.user.update.mockRejectedValue(new Error("db down"));
+
+        await expect(run(forms["reset-password"])).rejects.toThrow("db down");
+      });
+    });
   });
 });
 
@@ -1864,5 +2127,59 @@ describe("admin loader: account management", () => {
         select: { id: true, email: true, roles: true, createdAt: true },
       }),
     );
+  });
+});
+
+describe("admin: password reset by a super admin", () => {
+  const asMustChange = () =>
+    vi
+      .spyOn(sessionModule, "getUser")
+      .mockResolvedValue(
+        makeUser({ roles: "super admin", mustChangePassword: true }),
+      );
+
+  it("sends the loader to the change-password page first", async () => {
+    asMustChange();
+
+    await expect(
+      loader({
+        request: new Request("http://localhost/admin?tab=x"),
+      } as LoaderFunctionArgs),
+    ).rejects.toMatchObject({
+      status: 302,
+      headers: expect.objectContaining({}),
+    });
+  });
+
+  it("remembers where to return to", async () => {
+    asMustChange();
+
+    try {
+      await loader({
+        request: new Request("http://localhost/admin?tab=x"),
+      } as LoaderFunctionArgs);
+      throw new Error("should have redirected");
+    } catch (response) {
+      expect((response as Response).headers.get("Location")).toBe(
+        "/change-password?redirectTo=%2Fadmin%3Ftab%3Dx",
+      );
+    }
+  });
+
+  it("blocks every action until the password is changed", async () => {
+    asMustChange();
+
+    await expect(
+      action({
+        request: new Request("http://localhost/admin", {
+          method: "POST",
+          body: new URLSearchParams({
+            intent: "invite-signup",
+            inviteEmail: "a@b.com",
+          }),
+        }),
+      } as ActionFunctionArgs),
+    ).rejects.toMatchObject({ status: 302 });
+    for (const write of allWrites) expect(write).not.toHaveBeenCalled();
   });
 });

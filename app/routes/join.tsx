@@ -9,7 +9,12 @@ import { useEffect, useRef } from "react";
 
 import { createUserFromInvite } from "~/models/user.server";
 import { createUserSession, getUserId } from "~/session.server";
-import { safeRedirect, validateEmail } from "~/utils";
+import {
+  MIN_PASSWORD_LENGTH,
+  safeRedirect,
+  validateEmail,
+  validatePassword,
+} from "~/utils";
 
 export const loader = async ({ request }: LoaderFunctionArgs) => {
   const userId = await getUserId(request);
@@ -40,9 +45,10 @@ export const action = async ({ request }: ActionFunctionArgs) => {
     );
   }
 
-  if (password.length < 8) {
+  const passwordProblem = validatePassword(password);
+  if (passwordProblem) {
     return json(
-      { errors: { email: null, password: "Password is too short" } },
+      { errors: { email: null, password: passwordProblem } },
       { status: 400 },
     );
   }
@@ -247,6 +253,10 @@ export default function Join() {
                   onFocus={(e) => (e.target.style.borderColor = "#B10202")}
                   onBlur={(e) => (e.target.style.borderColor = "#333")}
                 />
+                <p className="mt-2 text-xs" style={{ color: "#888888" }}>
+                  At least {MIN_PASSWORD_LENGTH} characters, with a letter and a
+                  number.
+                </p>
                 {actionData?.errors?.password ? (
                   <div
                     className="mt-2 rounded-sm px-4 py-3 text-sm"
