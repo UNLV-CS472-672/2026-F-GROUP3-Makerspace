@@ -67,6 +67,7 @@ model Student {
   accessLogs     AccessLog[]
   restrictions  StudentRestriction[]
   machineUsage MachineUsageLog[]
+  staffNote      StudentStaffNote?
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -233,4 +234,12 @@ model MachineUsageLog {
 
   @@index([machineId, startedAt])
   @@index([startedAt])
+}
+/// Internal notes are deliberately separate from the public student record.
+model StudentStaffNote {
+  studentId      String   @id
+  note           String
+  requiresReview Boolean  @default(false)
+  updatedAt      DateTime @updatedAt
+  student        Student  @relation(fields: [studentId], references: [id], onDelete: Cascade, onUpdate: Cascade)
 }
