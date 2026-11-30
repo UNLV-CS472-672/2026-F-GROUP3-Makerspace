@@ -5,6 +5,11 @@ const mocks = vi.hoisted(() => ({
   verifyLogin: vi.fn(),
   createUserSession: vi.fn(),
   getUserId: vi.fn(),
+  adminLogCreate: vi.fn(),
+}));
+// Every login attempt is recorded in the database; the database is mocked.
+vi.mock("~/db.server", () => ({
+  prisma: { adminLog: { create: mocks.adminLogCreate } },
 }));
 vi.mock("~/models/user.server", () => ({ verifyLogin: mocks.verifyLogin }));
 vi.mock("~/session.server", () => ({
@@ -27,6 +32,8 @@ const valid = { email: "staff@unlv.nevada.edu", password: "longenough1" };
 describe("login action", () => {
   beforeEach(() => {
     mocks.verifyLogin.mockReset();
+    mocks.adminLogCreate.mockReset();
+    mocks.adminLogCreate.mockResolvedValue({});
     mocks.createUserSession.mockReset();
     mocks.createUserSession.mockImplementation(({ redirectTo }) =>
       redirect(redirectTo),
@@ -62,6 +69,19 @@ describe("login action", () => {
       errors: { email: "Invalid email or password" },
     });
     expect(mocks.createUserSession).not.toHaveBeenCalled();
+  });
+
+  it("records successful and failed attempts in the login log", async () => {
+    await logIn(valid);
+    expect(mocks.adminLogCreate).toHaveBeenLastCalledWith({
+      data: { email: valid.email, success: true, userId: "user-1" },
+    });
+
+    mocks.verifyLogin.mockResolvedValue(null);
+    await logIn(valid);
+    expect(mocks.adminLogCreate).toHaveBeenLastCalledWith({
+      data: { email: valid.email, success: false, userId: undefined },
+    });
   });
 
   it("rejects an invalid email without checking the password", async () => {

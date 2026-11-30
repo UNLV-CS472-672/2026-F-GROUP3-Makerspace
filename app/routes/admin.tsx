@@ -15,6 +15,7 @@ import {
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import { prisma } from "~/db.server";
+import { logAdminAction } from "~/models/audit.server";
 import { setUserPassword } from "~/models/user.server";
 import { getUser } from "~/session.server";
 import { MIN_PASSWORD_LENGTH, validateEmail, validatePassword } from "~/utils";
@@ -1009,6 +1010,27 @@ async function resetPassword(text: Text, newPassword: string, actorId: string) {
   return succeed("reset-password");
 }
 
+const AUDIT_ENTITY: Record<Intent, string> = {
+  "add-student": "student",
+  "link-card": "student",
+  "edit-student": "student",
+  "delete-student": "student",
+  "award-cert": "student",
+  "revoke-cert": "student",
+  "add-machine": "machine",
+  "edit-machine": "machine",
+  "delete-machine": "machine",
+  "link-requirement": "machine",
+  "add-cert": "certification",
+  "edit-cert": "certification",
+  "delete-cert": "certification",
+  "invite-signup": "account",
+  "remove-invite": "account",
+  "set-role": "account",
+  "remove-account": "account",
+  "reset-password": "account",
+};
+
 export async function action({ request }: ActionFunctionArgs) {
   const formData = await request.formData();
   const intent = formData.get("intent");
@@ -1023,6 +1045,31 @@ export async function action({ request }: ActionFunctionArgs) {
 
   const text: Text = (key) => String(formData.get(key) ?? "").trim();
 
+  const response = await runIntent(intent, text, user, formData);
+
+  // Successful responses set `ok` to the intent name. Failures set it to null,
+  // so only saved changes are logged.
+  const { ok } = await response.clone().json();
+  if (ok) {
+    await logAdminAction({
+      actorId: user.id,
+      action: ok,
+      entityType: AUDIT_ENTITY[ok as Intent],
+      entityId: text("id") || text("studentId") || text("userId") || null,
+      details:
+        text("certificationId") || text("role") || text("inviteEmail") || null,
+    });
+  }
+
+  return response;
+}
+
+async function runIntent(
+  intent: FormDataEntryValue | null,
+  text: Text,
+  user: { id: string; email: string },
+  formData: FormData,
+) {
   if (isDeleteIntent(intent)) return deleteEntry(intent, text);
 
   switch (intent) {
@@ -1474,7 +1521,7 @@ function StudentEditPanel({
             name="editStudentEmail"
             label="Email (optional)"
             placeholder="j.smith@unlv.nevada.edu"
-            defaultValue={row.email}
+            defaultValue={row.email ?? ""}
             error={errors.editStudentEmail}
           />
 
@@ -1799,7 +1846,7 @@ export default function AdminPage() {
     !query || values.some((value) => value.toLowerCase().includes(query));
 
   const filteredStudents = loaderData.students.filter((s) =>
-    matches([s.name, s.nshe, s.rebel, s.email]),
+    matches([s.name, s.nshe, s.rebel, s.email ?? ""]),
   );
   const filteredMachines = loaderData.machines.filter((m) =>
     matches([m.name, m.category, ...m.requires]),

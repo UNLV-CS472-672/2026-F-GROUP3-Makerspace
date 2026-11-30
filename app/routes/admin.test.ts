@@ -52,6 +52,7 @@ const db = vi.hoisted(() => ({
     delete: vi.fn(),
   },
   allowedSignup: { findMany: vi.fn(), create: vi.fn(), delete: vi.fn() },
+  adminAuditLog: { create: vi.fn() },
   $transaction: vi.fn(),
 }));
 vi.mock("~/db.server", () => ({ prisma: db }));
@@ -149,6 +150,7 @@ beforeEach(() => {
   db.allowedSignup.findMany.mockResolvedValue([]);
   db.allowedSignup.create.mockResolvedValue({});
   db.allowedSignup.delete.mockResolvedValue({});
+  db.adminAuditLog.create.mockResolvedValue({});
 });
 
 describe("admin loader", () => {
@@ -1694,6 +1696,26 @@ describe("admin action", () => {
         expect(db.user.update).toHaveBeenCalledTimes(1);
       });
 
+      it("records saved account changes in the audit log, and only those", async () => {
+        asRole("super admin");
+        db.user.findUnique.mockResolvedValue({ roles: "super admin" });
+
+        await run(forms["set-role"]);
+        expect(db.adminAuditLog.create).toHaveBeenCalledWith({
+          data: {
+            actorId: "boss-1",
+            action: "set-role",
+            entityType: "account",
+            entityId: "user-9",
+            details: "admin",
+          },
+        });
+
+        db.adminAuditLog.create.mockClear();
+        await run({ ...forms["set-role"], role: "not-a-role" });
+        expect(db.adminAuditLog.create).not.toHaveBeenCalled();
+      });
+
       it("tells the user to retry when the database reports a write conflict", async () => {
         asRole("super admin");
         // P2034 is what Prisma reports when Postgres aborts one of two
@@ -1889,6 +1911,48 @@ describe("admin action", () => {
         db.user.delete.mockRejectedValue(new Error("db down"));
 
         await expect(run(forms["remove-account"])).rejects.toThrow("db down");
+      });
+    });
+
+    describe("audit log for account deletion and password reset", () => {
+      beforeEach(() => {
+        db.user.findUnique.mockResolvedValue({ roles: "super admin" });
+      });
+
+      it("logs a deleted account", async () => {
+        asRole("super admin");
+        await run(forms["remove-account"]);
+
+        expect(db.adminAuditLog.create).toHaveBeenCalledWith({
+          data: {
+            actorId: "boss-1",
+            action: "remove-account",
+            entityType: "account",
+            entityId: "user-9",
+            details: null,
+          },
+        });
+      });
+
+      it("logs a password reset but never the password", async () => {
+        asRole("super admin");
+        await run(forms["reset-password"]);
+
+        expect(db.adminAuditLog.create).toHaveBeenCalledTimes(1);
+        const entry = db.adminAuditLog.create.mock.calls[0][0];
+        expect(entry.data).toMatchObject({
+          action: "reset-password",
+          entityType: "account",
+          entityId: "user-9",
+        });
+        expect(JSON.stringify(entry)).not.toContain("Temporary-pass-123");
+      });
+
+      it("logs nothing when the reset is rejected", async () => {
+        asRole("super admin");
+        await run({ ...forms["reset-password"], newPassword: "short" });
+
+        expect(db.adminAuditLog.create).not.toHaveBeenCalled();
       });
     });
 
