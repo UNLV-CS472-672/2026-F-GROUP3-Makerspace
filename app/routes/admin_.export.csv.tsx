@@ -2,6 +2,7 @@ import type { LoaderFunctionArgs } from "@remix-run/node";
 import { redirect } from "@remix-run/node";
 
 import { prisma } from "~/db.server";
+import { getRetentionDays, retentionCutoff } from "~/models/retention.server";
 import { getUser } from "~/session.server";
 
 const EXPORT_ROLES = ["admin", "super admin"];
@@ -95,6 +96,12 @@ export async function loader({ request }: LoaderFunctionArgs) {
   const end = parseDate(url.searchParams.get("end"));
   if (!start || !end) {
     return new Response("Start and end dates are required", { status: 400 });
+  }
+  const oldestDay = new Date(
+    `${retentionCutoff(await getRetentionDays()).toISOString().slice(0, 10)}T00:00:00Z`,
+  );
+  if (start < oldestDay) {
+    return new Response("Start date is past the retention period", { status: 400 });
   }
   if (end < start) {
     return new Response("End date must be on or after the start date", { status: 400 });

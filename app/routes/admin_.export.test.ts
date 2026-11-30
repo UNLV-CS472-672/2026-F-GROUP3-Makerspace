@@ -10,15 +10,21 @@ vi.mock("~/session.server", () => ({ getUser: mocks.getUser }));
 vi.mock("~/db.server", () => ({
   prisma: new Proxy(
     {},
-    { get: () => ({ findMany: mocks.findMany }) },
+    {
+      get: () => ({
+        findMany: mocks.findMany,
+        findUnique: async () => null,
+      }),
+    },
   ),
 }));
 
 import { loader as pageLoader } from "./admin_.export";
 import { loader as csvLoader } from "./admin_.export.csv";
 
-const csvUrl =
-  "http://localhost/admin/export/csv?type=access&start=2026-01-01&end=2026-01-02";
+const daysAgo = (n: number) =>
+  new Date(Date.now() - n * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+const csvUrl = `http://localhost/admin/export/csv?type=access&start=${daysAgo(2)}&end=${daysAgo(1)}`;
 
 const call = (
   loader: (args: LoaderFunctionArgs) => Promise<unknown>,
@@ -50,7 +56,7 @@ describe.each([
 
     const res = await run();
     // The page returns null; the download returns a Response.
-    expect(res === null || (res as Response).status === 200).toBe(true);
+    expect(res instanceof Response ? res.status : 200).toBe(200);
   });
 
   it("sends an account with a reset password to change it first", async () => {

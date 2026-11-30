@@ -241,6 +241,11 @@ model MachineUsageLog {
   @@index([startedAt])
 }
 
+model RetentionPolicy {
+  id            String   @id
+  retentionDays Int      @default(30)
+  updatedAt     DateTime @updatedAt
+}
 /// Records when a student checks out and returns a machine.
 model MachineCheckout {
   id String @id @default(cuid())
