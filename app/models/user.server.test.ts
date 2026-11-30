@@ -3,12 +3,12 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 // The database is mocked; the transaction callback runs against the same mock.
 const db = vi.hoisted(() => ({
   allowedSignup: { deleteMany: vi.fn() },
-  user: { create: vi.fn() },
+  user: { create: vi.fn(), update: vi.fn() },
   $transaction: vi.fn(),
 }));
 vi.mock("~/db.server", () => ({ prisma: db }));
 
-import { createUserFromInvite } from "./user.server";
+import { createUserFromInvite, setUserPassword } from "./user.server";
 
 describe("createUserFromInvite", () => {
   beforeEach(() => {
@@ -67,5 +67,54 @@ describe("createUserFromInvite", () => {
     await expect(
       createUserFromInvite("a@b.com", "longenough1"),
     ).rejects.toThrow("db down");
+  });
+});
+
+describe("setUserPassword", () => {
+  beforeEach(() => {
+    db.user.update.mockReset();
+    db.user.update.mockResolvedValue({});
+  });
+
+  const callOf = () =>
+    db.user.update.mock.calls[0][0] as {
+      where: { id: string };
+      data: {
+        mustChangePassword: boolean;
+        password: {
+          upsert: { create: { hash: string }; update: { hash: string } };
+        };
+      };
+    };
+
+  it("stores only a hash, for an existing or a missing password row", async () => {
+    await setUserPassword("user-1", "Temporary-pass-123", true);
+
+    const { where, data } = callOf();
+    expect(where).toEqual({ id: "user-1" });
+    expect(data.password.upsert.update.hash).toBe(
+      data.password.upsert.create.hash,
+    );
+    expect(data.password.upsert.update.hash).not.toContain(
+      "Temporary-pass-123",
+    );
+    expect(data.password.upsert.update.hash).toMatch(/^\$2[aby]\$/);
+  });
+
+  it.each([[true], [false]])(
+    "records whether the person must change it: %s",
+    async (mustChange) => {
+      await setUserPassword("user-1", "Temporary-pass-123", mustChange);
+
+      expect(callOf().data.mustChangePassword).toBe(mustChange);
+    },
+  );
+
+  it("passes database errors on to the caller", async () => {
+    db.user.update.mockRejectedValue({ code: "P2025" });
+
+    await expect(
+      setUserPassword("gone", "Temporary-pass-123", true),
+    ).rejects.toEqual({ code: "P2025" });
   });
 });

@@ -104,7 +104,10 @@ describe("join action", () => {
 
   it.each([
     ["", /required/],
-    ["short", /too short/],
+    ["short1", /at least 10/],
+    ["onlylettershere", /letter and one number/],
+    ["12345678901", /letter and one number/],
+    [`${"a".repeat(80)}1`, /too long/],
   ])("rejects the password %j", async (password, message) => {
     const res = (await signUp({ ...valid, password })) as Response;
 

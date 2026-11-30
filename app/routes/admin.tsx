@@ -1,3 +1,4 @@
+import type { Prisma } from "@prisma/client";
 import {
   json,
   redirect,
@@ -14,8 +15,9 @@ import {
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import { prisma } from "~/db.server";
+import { setUserPassword } from "~/models/user.server";
 import { getUser } from "~/session.server";
-import { validateEmail } from "~/utils";
+import { MIN_PASSWORD_LENGTH, validateEmail, validatePassword } from "~/utils";
 
 // ─────────────────────────────────────────────────────────────
 // Shared server helpers
@@ -37,6 +39,8 @@ type Intent =
   | "invite-signup"
   | "remove-invite"
   | "set-role"
+  | "remove-account"
+  | "reset-password"
   | "add-student"
   | "link-card"
   | "add-machine"
@@ -64,6 +68,8 @@ const ACCOUNT_INTENTS: string[] = [
   "invite-signup",
   "remove-invite",
   "set-role",
+  "remove-account",
+  "reset-password",
 ];
 
 // A user's roles are stored as one comma-separated string.
@@ -87,6 +93,15 @@ async function requireRole(request: Request, allowed: string[]) {
 
   if (!roles.some((role) => allowed.includes(role))) {
     throw new Response("Forbidden", { status: 403 });
+  }
+
+  // A super admin reset this password for them, so it is not private. Nothing
+  // on the admin page works until they choose their own.
+  if (user.mustChangePassword) {
+    const url = new URL(request.url);
+    throw redirect(
+      `/change-password?redirectTo=${encodeURIComponent(url.pathname + url.search)}`,
+    );
   }
 
   return { user, roles };
@@ -851,6 +866,28 @@ async function removeInvite(text: Text) {
   return succeed("remove-invite");
 }
 
+// Reads the acting user again inside a transaction and refuses unless they are
+// still a super admin. requireSuperAdmin ran earlier, but another super admin
+// may have demoted or deleted them since. Used with Serializable isolation, the
+// database also refuses to commit two transactions that each relied on the
+// other's old data, so super admins cannot remove each other at the same moment.
+async function assertActorIsSuperAdmin(
+  tx: Prisma.TransactionClient,
+  actorId: string,
+  errorKey: string,
+) {
+  const actor = await tx.user.findUnique({
+    where: { id: actorId },
+    select: { roles: true },
+  });
+  if (!actor || !parseRoles(actor.roles).includes("super admin")) {
+    throw new FormRejected({
+      [errorKey]:
+        "Your role was changed while you were saving. Nothing was saved.",
+    });
+  }
+}
+
 // Replaces an account's role. Signing up always creates "staff"; this is how a
 // super admin promotes (or demotes) afterwards.
 async function setRole(text: Text, actorId: string) {
@@ -878,15 +915,7 @@ async function setRole(text: Text, actorId: string) {
     // other's old data (one fails with P2034).
     await prisma.$transaction(
       async (tx) => {
-        const actor = await tx.user.findUnique({
-          where: { id: actorId },
-          select: { roles: true },
-        });
-        if (!actor || !parseRoles(actor.roles).includes("super admin")) {
-          throw new FormRejected({
-            role: "Your role was changed while you were saving. Nothing was saved.",
-          });
-        }
+        await assertActorIsSuperAdmin(tx, actorId, "role");
 
         await tx.user.update({
           where: { id: userId },
@@ -913,6 +942,73 @@ async function setRole(text: Text, actorId: string) {
   return succeed("set-role");
 }
 
+// Permanently deletes a staff account (someone who left or went inactive).
+// Their password goes with them; certifications they awarded and restrictions
+// they set are kept, just no longer linked to a person.
+async function removeAccount(text: Text, actorId: string) {
+  const userId = text("userId");
+
+  if (!userId) return fail({ account: "Choose an account" });
+  // The person acting is a super admin and cannot delete themselves, so at
+  // least one super admin always remains.
+  if (userId === actorId) {
+    return failFor(userId, {
+      account: "You cannot delete your own account. Ask another super admin.",
+    });
+  }
+
+  try {
+    await prisma.$transaction(
+      async (tx) => {
+        await assertActorIsSuperAdmin(tx, actorId, "account");
+        await tx.user.delete({ where: { id: userId } });
+      },
+      { isolationLevel: "Serializable" },
+    );
+  } catch (error) {
+    if (error instanceof FormRejected) return failFor(userId, error.errors);
+
+    const code = prismaError(error)?.code;
+    // P2025 = already gone, which is what was asked for.
+    if (code !== "P2025") {
+      if (code === "P2034") {
+        return failFor(userId, {
+          account:
+            "Accounts were changed by someone else at the same moment. Nothing was deleted, so check the list and try again.",
+        });
+      }
+      throw error;
+    }
+  }
+
+  return succeed("remove-account");
+}
+
+// Sets a new password on an account, for staff who forgot theirs. The new
+// password is read untrimmed (not through `text`) so it is stored as typed.
+async function resetPassword(text: Text, newPassword: string, actorId: string) {
+  const userId = text("userId");
+
+  if (!userId) return fail({ account: "Choose an account" });
+
+  const problem = validatePassword(newPassword);
+  if (problem) return failFor(userId, { password: problem });
+
+  try {
+    // The person must replace a password someone else chose. A super admin
+    // resetting their own chose it themselves, so they are not forced.
+    await setUserPassword(userId, newPassword, userId !== actorId);
+  } catch (error) {
+    // P2025 = no such account (deleted by someone else in the meantime).
+    if (prismaError(error)?.code === "P2025") {
+      return failFor(userId, { account: "That account no longer exists" });
+    }
+    throw error;
+  }
+
+  return succeed("reset-password");
+}
+
 export async function action({ request }: ActionFunctionArgs) {
   const formData = await request.formData();
   const intent = formData.get("intent");
@@ -936,6 +1032,14 @@ export async function action({ request }: ActionFunctionArgs) {
       return removeInvite(text);
     case "set-role":
       return setRole(text, user.id);
+    case "remove-account":
+      return removeAccount(text, user.id);
+    case "reset-password":
+      return resetPassword(
+        text,
+        String(formData.get("newPassword") ?? ""),
+        user.id,
+      );
     case "edit-student":
       return editStudent(text);
     case "edit-machine":
@@ -1028,10 +1132,11 @@ const ROSTER: Record<
     placeholder: "Search email or role",
     empty: "No accounts found.",
     columns: [
-      { label: "Email", className: "col-span-4" },
+      { label: "Email", className: "col-span-3" },
       { label: "Role", className: "col-span-2" },
       { label: "Created", className: "col-span-2" },
-      { label: "Change role", className: "col-span-4 text-right" },
+      { label: "Change role", className: "col-span-3 text-right" },
+      { label: "Actions", className: "col-span-2 text-right" },
     ],
   },
 };
@@ -1044,6 +1149,9 @@ const ROSTER_MESSAGES: Partial<Record<Intent, string>> = {
   "award-cert": "Certification awarded.",
   "revoke-cert": "Certification removed.",
   "set-role": "Role updated.",
+  "remove-account": "Account deleted.",
+  "reset-password":
+    "Password reset. Give the new password to that person. They will be asked to choose their own the next time they open the admin page.",
   "remove-invite": "Approval removed.",
   "delete-student": "Entry deleted.",
   "delete-machine": "Entry deleted.",
@@ -1207,12 +1315,14 @@ function DeleteButton({
 function DeleteConfirm({
   intent,
   id,
+  idField = "id",
   message,
   busy,
   onCancel,
 }: {
-  intent: DeleteIntent;
+  intent: DeleteIntent | "remove-account";
   id: string;
+  idField?: string;
   message: string;
   busy: boolean;
   onCancel: () => void;
@@ -1224,7 +1334,7 @@ function DeleteConfirm({
       className="col-span-12 rounded border border-red-900 bg-red-950/30 p-3 text-sm text-red-200"
     >
       <input type="hidden" name="intent" value={intent} />
-      <input type="hidden" name="id" value={id} />
+      <input type="hidden" name={idField} value={id} />
 
       <p>{message}</p>
 
@@ -1252,6 +1362,7 @@ type LoaderData = Awaited<ReturnType<typeof loader>>;
 type StudentRow = LoaderData["students"][number];
 type MachineRow = LoaderData["machines"][number];
 type CertRow = LoaderData["certifications"][number];
+type AccountRow = LoaderData["accounts"][number];
 interface Option {
   value: string;
   label: string;
@@ -1260,9 +1371,11 @@ interface Option {
 function EditButton({
   label,
   onClick,
+  text = "Edit",
 }: {
   label: string;
   onClick: () => void;
+  text?: string;
 }) {
   return (
     <button
@@ -1271,7 +1384,7 @@ function EditButton({
       aria-label={label}
       className="text-xs font-semibold text-gray-300 transition-colors hover:text-white"
     >
-      Edit
+      {text}
     </button>
   );
 }
@@ -1536,6 +1649,45 @@ function CertEditPanel({
   );
 }
 
+// Lets a super admin set a new password for someone who forgot theirs. The
+// password is shown as typed (not hidden) because the super admin has to read
+// it out to the person, and a typo here would lock them out.
+function PasswordResetPanel({
+  row,
+  errors,
+  isBusy,
+  registerForm,
+  onClose,
+}: PanelProps & { row: AccountRow }) {
+  return (
+    <EditPanel
+      title={`Reset password for ${row.email}`}
+      errors={errors}
+      onClose={onClose}
+    >
+      <Form method="post" ref={registerForm("reset-password")}>
+        <input type="hidden" name="intent" value="reset-password" />
+        <input type="hidden" name="userId" value={row.id} />
+
+        <TextField
+          id={`reset-password-${row.id}`}
+          name="newPassword"
+          label={`New password (at least ${MIN_PASSWORD_LENGTH} characters, with a letter and a number)`}
+          placeholder="Choose a new password"
+          error={errors.password}
+          last
+        />
+
+        <SubmitButton
+          busy={isBusy("reset-password")}
+          label="Reset password"
+          busyLabel="Resetting..."
+        />
+      </Form>
+    </EditPanel>
+  );
+}
+
 function SubmitButton({
   busy,
   label,
@@ -1608,8 +1760,18 @@ export default function AdminPage() {
     if (actionData?.ok) formRefs.current[actionData.ok]?.reset();
     // A finished delete closes its confirmation, a saved edit closes its panel
     // (awarding or removing a certification keeps the panel open).
-    if (actionData?.ok?.startsWith("delete-")) setConfirmingId(null);
-    if (actionData?.ok?.startsWith("edit-")) setEditingId(null);
+    if (
+      actionData?.ok?.startsWith("delete-") ||
+      actionData?.ok === "remove-account"
+    ) {
+      setConfirmingId(null);
+    }
+    if (
+      actionData?.ok?.startsWith("edit-") ||
+      actionData?.ok === "reset-password"
+    ) {
+      setEditingId(null);
+    }
   }, [actionData]);
 
   const selectTab = (tab: Tab) => {
@@ -1704,6 +1866,12 @@ export default function AdminPage() {
               className="text-sm font-semibold transition-opacity hover:opacity-80"
             >
               ← STUDENT SCANNER
+            </Link>
+            <Link
+              to="/change-password"
+              className="text-sm font-semibold transition-opacity hover:opacity-80"
+            >
+              CHANGE PASSWORD
             </Link>
             {/* Logging out changes the session, so it must be a POST. */}
             <Form method="post" action="/logout">
@@ -2338,7 +2506,7 @@ export default function AdminPage() {
                         key={row.id}
                         className="grid grid-cols-12 items-center gap-4 px-6 py-4 text-sm"
                       >
-                        <div className="col-span-4 truncate font-medium text-white">
+                        <div className="col-span-3 truncate font-medium text-white">
                           {row.email}
                           {isSelf ? (
                             <span className="ml-2 text-xs text-gray-500">
@@ -2355,7 +2523,7 @@ export default function AdminPage() {
                           {row.created}
                         </div>
 
-                        <div className="col-span-4 flex justify-end">
+                        <div className="col-span-3 flex justify-end">
                           {isSelf ? (
                             <span className="text-xs text-gray-500">
                               Ask another super admin
@@ -2363,7 +2531,7 @@ export default function AdminPage() {
                           ) : (
                             <Form
                               method="post"
-                              className="flex items-center gap-2"
+                              className="flex flex-wrap items-center justify-end gap-2"
                             >
                               <input
                                 type="hidden"
@@ -2409,13 +2577,48 @@ export default function AdminPage() {
                           )}
                         </div>
 
-                        {rowErrors.role ? (
+                        <div className="col-span-2 flex flex-col items-end gap-1">
+                          <EditButton
+                            text="Reset password"
+                            label={`Reset password for ${row.email}`}
+                            onClick={() => openEdit(row.id)}
+                          />
+                          {isSelf ? null : (
+                            <DeleteButton
+                              label={`Delete ${row.email}`}
+                              onClick={() => openDelete(row.id)}
+                            />
+                          )}
+                        </div>
+
+                        {rowErrors.role || rowErrors.account ? (
                           <p
                             role="alert"
                             className="col-span-12 text-xs text-red-400"
                           >
-                            {rowErrors.role}
+                            {rowErrors.role ?? rowErrors.account}
                           </p>
+                        ) : null}
+
+                        {editingId === row.id ? (
+                          <PasswordResetPanel
+                            row={row}
+                            errors={rowErrors}
+                            isBusy={isBusy}
+                            registerForm={registerForm}
+                            onClose={closePanels}
+                          />
+                        ) : null}
+
+                        {confirmingId === row.id ? (
+                          <DeleteConfirm
+                            intent="remove-account"
+                            id={row.id}
+                            idField="userId"
+                            busy={isBusy("remove-account")}
+                            onCancel={closePanels}
+                            message={`Permanently delete the account ${row.email}? They are signed out and can no longer log in. Certifications they awarded and restrictions they set are kept, but no longer show who did it. To let them back in later, approve their email again.`}
+                          />
                         ) : null}
                       </div>
                     );

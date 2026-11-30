@@ -90,3 +90,23 @@ export async function verifyLogin(
 
   return userWithoutPassword;
 }
+
+// Sets an account's password in one step. `mustChangePassword` is true when a
+// super admin chose it (the person must pick their own at next use) and false
+// when the owner chose it. Creates the password row if the account somehow has
+// none. Throws Prisma P2025 if the account does not exist.
+export async function setUserPassword(
+  userId: User["id"],
+  password: string,
+  mustChangePassword: boolean,
+) {
+  const hash = await bcrypt.hash(password, 10);
+
+  return prisma.user.update({
+    where: { id: userId },
+    data: {
+      mustChangePassword,
+      password: { upsert: { create: { hash }, update: { hash } } },
+    },
+  });
+}

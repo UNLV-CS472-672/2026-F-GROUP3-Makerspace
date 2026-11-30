@@ -74,3 +74,26 @@ export function useUser(): User {
 export function validateEmail(email: unknown): email is string {
   return typeof email === "string" && email.length > 3 && email.includes("@");
 }
+
+export const MIN_PASSWORD_LENGTH = 10;
+// bcrypt only uses the first 72 bytes of a password and silently ignores the
+// rest, so a longer one would not be fully checked at login.
+const MAX_PASSWORD_BYTES = 72;
+
+/**
+ * The password rule for every new password (sign-up and super admin resets).
+ * Returns the message to show, or null when the password is acceptable.
+ * Login does not use this, so existing accounts with older passwords still work.
+ */
+export function validatePassword(password: string): string | null {
+  if (password.length < MIN_PASSWORD_LENGTH) {
+    return `Password must be at least ${MIN_PASSWORD_LENGTH} characters`;
+  }
+  if (new TextEncoder().encode(password).length > MAX_PASSWORD_BYTES) {
+    return "Password is too long (72 characters maximum)";
+  }
+  if (!/[A-Za-z]/.test(password) || !/\d/.test(password)) {
+    return "Password must include at least one letter and one number";
+  }
+  return null;
+}
