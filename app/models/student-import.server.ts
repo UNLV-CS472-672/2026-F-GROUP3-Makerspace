@@ -15,6 +15,8 @@ interface ImportRow {
   restricted: boolean;
   reason: string;
   error: string;
+  safety: boolean;
+  me130: boolean;
 }
 
 export interface PlannedRow extends ImportRow {
@@ -22,12 +24,14 @@ export interface PlannedRow extends ImportRow {
   addStudent: boolean;
   addNote: boolean;
   addRestriction: boolean;
+  certifications: { id: string; name: string }[];
   status: string;
 }
 
 const HEADERS = [
   "first name", "last name", "nshe #", "rebel mail",
   "staff notes", "requires review", "restriction confirmed", "restriction reason",
+  "safety walk through", "me 130",
 ];
 
 function flag(value: string): boolean | undefined {
@@ -41,7 +45,10 @@ export function parseStudentCsv(csv: string): ImportRow[] {
   try {
     rows = parse(csv, {
       columns: (headings: string[]) => {
-        const keys = headings.map((h) => h.trim().toLowerCase());
+        const keys = headings.map((h) => {
+          const key = h.trim().toLowerCase();
+          return ["saftey walk through", "safety walkthrough", "safety lecture"].includes(key) ? "safety walk through" : key;
+        });
         for (const required of ["first name", "last name", "nshe #"]) {
           if (!keys.includes(required)) throw new Error("Missing required column");
         }
@@ -72,6 +79,8 @@ export function parseStudentCsv(csv: string): ImportRow[] {
     const reason = value("restriction reason");
     const review = flag(value("requires review"));
     const restricted = flag(value("restriction confirmed"));
+    const safety = flag(value("safety walk through"));
+    const me130 = flag(value("me 130"));
     // A note is not a ban. Only an explicit affirmative restriction flag can
     // create a restriction. Preserve an unconfirmed reason as a staff note.
     const note = [value("staff notes"), !restricted ? reason : ""]
@@ -80,11 +89,12 @@ export function parseStudentCsv(csv: string): ImportRow[] {
     if (!first || !last || name.length > 100) error = "Check student name";
     else if (!NSHE_PATTERN.test(nsheId)) error = "NSHE ID must be exactly ten digits";
     else if (email && (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))) error = "Invalid email";
+    else if (safety === undefined || me130 === undefined) error = "Training status must be True, False, Yes, No, or blank";
     else if (review === undefined || restricted === undefined) error = "Status must be Yes, No, or blank";
     else if (note.length > MAX_NOTE_LENGTH || reason.length > MAX_NOTE_LENGTH) error = "Note or restriction reason is too long";
     else if (review && !note) error = "A review flag requires a staff note";
     else if (restricted && !reason) error = "Confirmed restriction requires a reason";
-    return { row: index + 2, name, nsheId, email, note, review: review === true, restricted: restricted === true, reason, error };
+    return { row: index + 2, name, nsheId, email, note, review: review === true, restricted: restricted === true, reason, error, safety: safety === true, me130: me130 === true };
   });
   const ids = new Map<string, number>();
   const emails = new Map<string, number>();
@@ -108,7 +118,12 @@ export function activeRestrictionFilter(now = new Date()) {
 
 const normalizeName = (name: string) => name.trim().replace(/\s+/g, " ").toLowerCase();
 
-export async function planStudentImport(db: Prisma.TransactionClient, rows: ImportRow[]): Promise<PlannedRow[]> {
+export interface CertificationMapping {
+  safety: { id: string; name: string } | null;
+  me130: { id: string; name: string } | null;
+}
+
+export async function planStudentImport(db: Prisma.TransactionClient, rows: ImportRow[], mapping: CertificationMapping = { safety: null, me130: null }): Promise<PlannedRow[]> {
   const valid = rows.filter((row) => !row.error);
   const ids = valid.map((row) => row.nsheId);
   const emails = valid.flatMap((row) => row.email ? [row.email] : []);
@@ -120,7 +135,8 @@ export async function planStudentImport(db: Prisma.TransactionClient, rows: Impo
     ] },
     select: {
       id: true, nsheId: true, rebelCardId: true, email: true, name: true,
-      staffNote: { select: { studentId: true } },
+      staffNote: { select: { studentId: true, requiresReview: true } },
+      certifications: { select: { certificationId: true } },
       restrictions: { where: activeRestrictionFilter(), select: { id: true }, take: 1 },
     },
   }) : [];
@@ -132,7 +148,7 @@ export async function planStudentImport(db: Prisma.TransactionClient, rows: Impo
     const current = byId.get(row.nsheId);
     const result: PlannedRow = {
       ...row, studentId: current?.id ?? null,
-      addStudent: false, addNote: false, addRestriction: false, status: "",
+      addStudent: false, addNote: false, addRestriction: false, certifications: [], status: "",
     };
     const cardOwner = byCard.get(row.nsheId);
     const emailOwner = row.email ? byEmail.get(row.email) : undefined;
@@ -141,14 +157,24 @@ export async function planStudentImport(db: Prisma.TransactionClient, rows: Impo
     else if (emailOwner && emailOwner.id !== current?.id) result.status = "Email belongs to another student";
     else if (current && normalizeName(current.name) !== normalizeName(row.name)) result.status = "Existing name differs; verify identity";
     else if (current?.email && row.email && current.email.toLowerCase() !== row.email) result.status = "Existing email differs; verify identity";
-    else if (current?.staffNote && (row.note || row.review)) result.status = "Existing staff note; review and edit manually";
     else {
       result.addStudent = !current;
-      result.addNote = Boolean(row.note || row.review);
+      result.addNote = !current?.staffNote && Boolean(row.note || row.review);
       result.addRestriction = row.restricted && !current?.restrictions.length;
+      // Only explicit positive training flags and an administrator-selected catalog entry award training.
+      // Do not award training from a row or record pending staff verification.
+      if (!row.review && !current?.staffNote?.requiresReview) {
+        const held = new Set(current?.certifications?.map((award) => award.certificationId) ?? []);
+        result.certifications = [row.safety ? mapping.safety : null, row.me130 ? mapping.me130 : null]
+          .filter((cert): cert is { id: string; name: string } => cert !== null && !held.has(cert.id));
+      }
       result.status = [
         result.addStudent ? "New student" : "Existing student (unchanged)",
-        result.addNote ? "Add staff note" : "",
+        result.addNote ? "Add staff note" : current?.staffNote && (row.note || row.review) ? "Existing note preserved; edit manually" : "",
+        ...result.certifications.map((cert) => "Award " + cert.name),
+        row.review || current?.staffNote?.requiresReview ? "Training held for review" : "",
+        row.safety && !mapping.safety ? "Safety training unmapped" : "",
+        row.me130 && !mapping.me130 ? "ME 130 unmapped" : "",
         result.addRestriction ? "Add confirmed restriction" : row.restricted ? "Already restricted" : "",
       ].filter(Boolean).join("; ");
     }
@@ -157,7 +183,7 @@ export async function planStudentImport(db: Prisma.TransactionClient, rows: Impo
 }
 
 export function readyRows(plan: PlannedRow[]) {
-  return plan.filter((row) => row.addStudent || row.addNote || row.addRestriction);
+  return plan.filter((row) => row.addStudent || row.addNote || row.addRestriction || row.certifications.length > 0);
 }
 
 export async function applyStudentImport(db: Prisma.TransactionClient, plan: PlannedRow[], actorId: string) {
@@ -173,6 +199,7 @@ export async function applyStudentImport(db: Prisma.TransactionClient, plan: Pla
     select: { nsheId: true, id: true },
   }) : [];
   const studentIds = new Map(created.map((student) => [student.nsheId, student.id]));
+  const awards: { studentId: string; certificationId: string; awardedById: string }[] = [];
   for (const row of ready) {
     const studentId = row.studentId ?? studentIds.get(row.nsheId);
     if (!studentId) throw new Error("Student changed; preview again");
@@ -181,13 +208,16 @@ export async function applyStudentImport(db: Prisma.TransactionClient, plan: Pla
         studentId, note: row.note, requiresReview: row.review,
       } });
     }
+    for (const cert of row.certifications) awards.push({ studentId, certificationId: cert.id, awardedById: actorId });
     if (row.addRestriction) {
       await db.studentRestriction.create({ data: {
         studentId, reason: row.reason, createdById: actorId,
       } });
     }
   }
+  if (awards.length) await db.studentCertification.createMany({ data: awards });
   const counts = {
+    certifications: awards.length,
     students: newStudents.length,
     notes: ready.filter((row) => row.addNote).length,
     restrictions: ready.filter((row) => row.addRestriction).length,
